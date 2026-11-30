@@ -24,6 +24,7 @@ Database backend base class.
 
 
 import abc
+import re
 
 import requests
 
@@ -85,3 +86,39 @@ class BaseBackend(abc.ABC):
         '''
 
         pass
+
+
+def response_json(response):
+    '''
+    The decoded JSON body of a response, or None if it isn't JSON (e.g.
+    an HTML error page from a proxy).
+    '''
+
+    try:
+        return response.json()
+    except ValueError:
+        return None
+
+
+def response_error_text(response, obj=None, max_length=200):
+    '''
+    A short description of an error response, for an error message: the
+    API's own error message if obj (the decoded body) has one, otherwise
+    the start of the body, without HTML tags.
+    '''
+
+    if isinstance(obj, dict):
+        for key in ("detail", "message", "error"):
+            if isinstance(obj.get(key), str):
+                return obj[key]
+        if obj:
+            # Field errors, e.g. {"prefix": ["This field is required."]}.
+            return "; ".join("{}: {}".format(key, value) for key, value in obj.items())
+
+    text = re.sub(r"<[^>]*>", " ", response.text or "")
+    text = " ".join(text.split())
+    if not text:
+        return "(empty response)"
+    if len(text) > max_length:
+        text = text[:max_length] + "..."
+    return "response isn't JSON: {}".format(text)

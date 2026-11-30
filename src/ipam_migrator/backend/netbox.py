@@ -34,6 +34,8 @@ import urllib.parse
 import requests
 
 from ipam_migrator.backend.base import BaseBackend
+from ipam_migrator.backend.base import response_error_text
+from ipam_migrator.backend.base import response_json
 
 from ipam_migrator.db.database import Database
 from ipam_migrator.db.ip_address import IPAddress
@@ -246,19 +248,16 @@ class NetBox(BaseBackend):
         if not response.text:
             raise APIReadError(response.status_code, "(empty response)")
 
-        obj = response.json()
+        obj = response_json(response)
 
-        if response.status_code == 200: # OK
+        if response.status_code == 200 and isinstance(obj, dict) and "results" in obj: # OK
             return obj
-        elif response.status_code == 400: # Bad request
+        if response.status_code == 200:
             raise APIGetError(
                 response.status_code,
-                "bad request:\n{}".format(
-                    "\n".join(("  {}: {}".format(k, v) for k, v in obj.items())),
-                ),
+                "unexpected response from {}: {}".format(uri, response_error_text(response, obj)),
             )
-        else:
-            raise APIGetError(response.status_code, "(unhandled error code)")
+        raise APIGetError(response.status_code, self.error_text(response, obj))
 
 
     def api_read(self, *args):
@@ -311,8 +310,13 @@ class NetBox(BaseBackend):
         if not response.text:
             raise APIReadError(response.status_code, "(empty response)")
 
-        obj = response.json()
+        obj = response_json(response)
 
+        if response.status_code in (200, 201) and not isinstance(obj, dict):
+            raise APIWriteError(
+                response.status_code,
+                "unexpected response from {}: {}".format(uri, response_error_text(response, obj)),
+            )
         if response.status_code == 200: # OK
             if req_type == "POST":
                 raise APIWriteError(
@@ -324,13 +328,6 @@ class NetBox(BaseBackend):
             return obj
         if response.status_code == 201: # Created
             return obj
-        elif response.status_code == 400: # Bad Request
-            raise APIWriteError(
-                response.status_code,
-                "bad request:\n{}".format(
-                    "\n".join(("  {}: {}".format(k, v) for k, v in obj.items())),
-                ),
-            )
         elif response.status_code == 405: # Method Not Allowed
             raise APIWriteError(
                 response.status_code,
@@ -339,7 +336,24 @@ class NetBox(BaseBackend):
                 ),
             )
         else:
-            raise APIWriteError(response.status_code, "(unhandled error code)")
+            raise APIWriteError(response.status_code, self.error_text(response, obj))
+
+
+    @staticmethod
+    def error_text(response, obj):
+        '''
+        The error message for a NetBox error response, with a hint for
+        authentication errors.
+        '''
+
+        if response.status_code == 400 and isinstance(obj, dict):
+            return "bad request:\n{}".format(
+                "\n".join("  {}: {}".format(key, value) for key, value in obj.items()),
+            )
+        text = response_error_text(response, obj)
+        if response.status_code in (401, 403):
+            text += " (check the NetBox API token, and its permissions)"
+        return text
 
 
     def api_put(self, *args, data=None):

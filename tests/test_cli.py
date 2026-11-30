@@ -32,11 +32,13 @@ import subprocess
 import sys
 
 import pytest
+import requests
 
 from ipam_migrator import ipam_migrator
 from ipam_migrator.backend.netbox import NetBox
 from ipam_migrator.backend.phpipam import PhpIPAM
 from ipam_migrator.db.database import Database
+from ipam_migrator.exception import APIWriteError
 
 
 INPUT = ["--input-type", "phpipam", "--input-url", "https://phpipam.test/api/app",
@@ -590,6 +592,34 @@ def test_backend_create_netbox(logger):
 #
 
 
+@pytest.mark.parametrize("error", [
+    APIWriteError(502, "response isn't JSON: 502 Bad Gateway"),
+    requests.exceptions.ConnectTimeout("connection to netbox.test timed out"),
+])
+def test_expected_errors_are_logged_without_traceback(monkeypatch, caplog, error):
+    class Failing(RecordingBackend):  # pylint: disable=missing-class-docstring
+        def database_write(self, database):
+            raise error
+
+    monkeypatch.setattr(ipam_migrator, "backend_create", Failing)
+
+    with caplog.at_level(logging.INFO):
+        assert run_main(monkeypatch, *INPUT, *OUTPUT) == 1
+
+    error_records = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert [r.getMessage() for r in error_records] == [str(error)]
+    assert all(r.exc_info is None for r in error_records)
+
+
+def test_unexpected_errors_are_logged_with_traceback(monkeypatch, caplog):
+    monkeypatch.setattr(ipam_migrator, "backend_create", FailingBackend)
+
+    with caplog.at_level(logging.ERROR):
+        assert run_main(monkeypatch, *INPUT, *OUTPUT) == 1
+
+    assert caplog.records[-1].exc_info is not None
+
+
 def test_write_failure_exits_non_zero(monkeypatch, caplog):
     monkeypatch.setattr(ipam_migrator, "backend_create", FailingBackend)
 
@@ -622,6 +652,7 @@ def test_python_m_exit_status(argv, status):
                             capture_output=True, text=True, timeout=60, check=False)
 
     assert result.returncode == status, result.stderr
+    assert "Traceback" not in result.stderr
 
 
 def test_log_file_in_directory(monkeypatch, backends, tmp_path):

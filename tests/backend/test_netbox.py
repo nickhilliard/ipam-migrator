@@ -181,7 +181,7 @@ def test_api_get_returns_results(netbox, http):
 @pytest.mark.parametrize("status, body, error, message", [
     (400, {"vid": ["Ensure this value is less than or equal to 4094."]},
      APIGetError, "vid: .*4094"),
-    (500, {"detail": "Server Error"}, APIGetError, "unhandled error code"),
+    (500, {"detail": "Server Error"}, APIGetError, "Server Error"),
     (503, None, APIReadError, "empty response"),
 ])
 def test_api_get_errors(netbox, http, status, body, error, message):
@@ -190,6 +190,61 @@ def test_api_get_errors(netbox, http, status, body, error, message):
 
     with pytest.raises(error, match=message):
         netbox.api_read("ipam", "vlans")
+
+
+NGINX_502 = "<html><head><title>502 Bad Gateway</title></head><body>" \
+    "<center><h1>502 Bad Gateway</h1></center><hr><center>nginx</center></body></html>"
+
+
+def test_api_get_html_error(netbox, http):
+    '''
+    E.g. a reverse proxy in front of NetBox, with NetBox down.
+    '''
+
+    http.respond_with(502, text=NGINX_502)
+
+    with pytest.raises(APIGetError) as exc:
+        netbox.api_read("ipam", "vlans")
+
+    assert str(exc.value) == "ERROR 502: response isn't JSON: 502 Bad Gateway 502 Bad Gateway nginx"
+
+
+def test_api_get_html_success(netbox, http):
+    '''
+    E.g. a single sign-on login page in front of NetBox.
+    '''
+
+    http.respond_with(200, text="<html><body>Please log in</body></html>")
+
+    with pytest.raises(APIGetError, match="unexpected response from https://netbox.test/api/"
+                                          "ipam/vlans/: response isn't JSON: Please log in"):
+        netbox.api_read("ipam", "vlans")
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_api_authentication_errors(netbox, http, status):
+    http.respond_with(status, {"detail": "Invalid v2 token"})
+
+    with pytest.raises(APIGetError) as exc:
+        netbox.api_read("ipam", "vlans")
+
+    assert str(exc.value) == "ERROR {}: Invalid v2 token (check the NetBox API token, " \
+        "and its permissions)".format(status)
+
+
+@pytest.mark.parametrize("status, text", [(502, NGINX_502), (201, "<html>created?</html>")])
+def test_api_write_html(netbox, http, status, text):
+    http.respond_with(status, text=text)
+
+    with pytest.raises(APIWriteError, match="response isn't JSON"):
+        netbox.api_post("ipam", "vlans", data={})
+
+
+def test_api_write_error_detail(netbox, http):
+    http.respond_with(403, {"detail": "You do not have permission to perform this action."})
+
+    with pytest.raises(APIWriteError, match="You do not have permission.*check the NetBox API"):
+        netbox.api_post("ipam", "vlans", data={})
 
 
 def test_api_post_sends_json(netbox, http):
@@ -224,7 +279,7 @@ def test_api_post_answered_with_200_is_an_error(netbox, http):
 @pytest.mark.parametrize("status, body, message", [
     (400, {"prefix": ["This field is required."]}, "prefix: .*required"),
     (405, {"detail": "Method \"PUT\" not allowed."}, "method not allowed"),
-    (500, {"detail": "Server Error"}, "unhandled error code"),
+    (500, {"detail": "Server Error"}, "Server Error"),
 ])
 def test_api_write_errors(netbox, http, status, body, message):
     http.respond_with(status, body)
@@ -804,7 +859,7 @@ def test_other_write_errors_stop_the_write(netbox, fake_netbox, http):
     http.respond_with(200, {"results": []})
     http.respond_with(500, {"detail": "Server Error"})
 
-    with pytest.raises(APIWriteError, match="unhandled error code"):
+    with pytest.raises(APIWriteError, match="Server Error"):
         netbox.database_write(sample_database())
 
     assert not fake_netbox.all("vlans") and not fake_netbox.all("prefixes")
@@ -881,5 +936,5 @@ def test_error_on_a_later_page(netbox, http):
                             "next": "https://netbox.test/api/ipam/vlans/?limit=1&offset=1"})
     http.respond_with(500, {"detail": "Server Error"})
 
-    with pytest.raises(APIGetError, match="unhandled error code"):
+    with pytest.raises(APIGetError, match="Server Error"):
         netbox.api_read("ipam", "vlans")

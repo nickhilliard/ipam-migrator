@@ -30,9 +30,12 @@ import logging
 import os
 import stat
 
+import requests
+
 from ipam_migrator.backend.base import DEFAULT_TIMEOUT
 from ipam_migrator.backend.netbox import NetBox
 from ipam_migrator.backend.phpipam import PhpIPAM
+from ipam_migrator.exception import IpamMigratorError
 
 
 # Backend types: the backend class, and the authentication method it is
@@ -169,6 +172,13 @@ def main(argv=None):
             output_backend = backend_create(logger, endpoints["output"])
             backends.append(output_backend)
             output_backend.database_write(input_database)
+
+    except (IpamMigratorError, requests.exceptions.RequestException) as exc:
+        # Expected errors (from an API, or connecting to it): the message
+        # says what went wrong, and the traceback is only for debugging.
+        logger.error("%s", exc)
+        logger.debug("traceback:", exc_info=True)
+        status = 1
 
     except Exception as exc: # pylint: disable=broad-exception-caught
         logger.exception(exc)

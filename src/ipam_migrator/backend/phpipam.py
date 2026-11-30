@@ -27,6 +27,8 @@ phpIPAM database backend.
 import requests
 
 from ipam_migrator.backend.base import BaseBackend
+from ipam_migrator.backend.base import response_error_text
+from ipam_migrator.backend.base import response_json
 
 from ipam_migrator.db.database import Database
 from ipam_migrator.db.ip_address import IPAddress
@@ -228,8 +230,15 @@ class PhpIPAM(BaseBackend):
         elif response.text == "Authentication failed":
             raise RuntimeError("ERROR {}: authentication failed".format(response.status_code))
 
-        obj = response.json()
+        obj = response_json(response)
 
+        if not isinstance(obj, dict) or "success" not in obj:
+            raise RuntimeError(
+                "ERROR {}: failed to receive authentication token from phpIPAM ({})".format(
+                    response.status_code,
+                    response_error_text(response, obj),
+                ),
+            )
         if obj["success"]:
             self.token = obj["data"]["token"]
         else:
@@ -286,10 +295,7 @@ class PhpIPAM(BaseBackend):
 
         if response.status_code in self.TOKEN_REJECTED_CODES:
             return True
-        try:
-            obj = response.json()
-        except ValueError:
-            return False
+        obj = response_json(response)
         return isinstance(obj, dict) and not obj.get("success", True) and \
             obj.get("code") in self.TOKEN_REJECTED_CODES
 
@@ -318,8 +324,10 @@ class PhpIPAM(BaseBackend):
         if not response.text:
             raise APIReadError(response.status_code, "(empty response)")
 
-        obj = response.json()
+        obj = response_json(response)
 
+        if not isinstance(obj, dict) or "success" not in obj:
+            raise APIReadError(response.status_code, response_error_text(response, obj))
         if not obj["success"]:
             raise APIReadError(obj["code"], obj["message"])
 
@@ -358,8 +366,10 @@ class PhpIPAM(BaseBackend):
         if not response.text:
             raise APIOptionsError(response.status_code, "(empty response)")
 
-        obj = response.json()
+        obj = response_json(response)
 
+        if not isinstance(obj, dict) or "success" not in obj:
+            raise APIOptionsError(response.status_code, response_error_text(response, obj))
         if not obj["success"]:
             raise APIOptionsError(obj["code"], obj["message"])
 

@@ -34,6 +34,7 @@ import logging
 import pytest
 
 from ipam_migrator.backend.phpipam import PhpIPAM
+from ipam_migrator.exception import APIOptionsError
 from ipam_migrator.exception import APIReadError
 from ipam_migrator.exception import AuthMethodUnsupportedError
 from ipam_migrator.exception import UnsupportedVersionError
@@ -601,3 +602,51 @@ def test_other_list_errors_are_raised(phpipam, fake_phpipam, controller):
 
     with pytest.raises(APIReadError, match="database is on fire"):
         getattr(phpipam, "{}_read".format(controller))()
+
+
+#
+# Error responses that aren't JSON
+#
+
+
+NGINX_502 = "<html><head><title>502 Bad Gateway</title></head><body>" \
+    "<center><h1>502 Bad Gateway</h1></center><hr><center>nginx</center></body></html>"
+
+
+def test_login_html_error(phpipam, http):
+    http.respond_with(502, text=NGINX_502)
+
+    with pytest.raises(RuntimeError, match="ERROR 502: failed to receive authentication token "
+                                           "from phpIPAM .response isn't JSON: 502 Bad Gateway"):
+        phpipam.api_read("sections")
+
+
+def test_read_html_error(phpipam, http):
+    phpipam.api_authenticate()
+    http.respond_with(502, text=NGINX_502)
+
+    with pytest.raises(APIReadError) as exc:
+        phpipam.api_read("sections")
+
+    assert str(exc.value) == "ERROR 502: response isn't JSON: 502 Bad Gateway 502 Bad Gateway nginx"
+
+
+def test_options_html_error(phpipam, http):
+    phpipam.api_authenticate()
+    http.respond_with(500, text="<h1>Internal Server Error</h1>")
+
+    with pytest.raises(APIOptionsError, match="ERROR 500: response isn't JSON: Internal Server"):
+        phpipam.api_controller_methods("vlans")
+
+
+def test_html_403_renews_the_token(phpipam, fake_phpipam, http):
+    '''
+    A 403 that isn't JSON is still treated as a rejected token.
+    '''
+
+    fake_phpipam.add_section(1)
+    phpipam.api_authenticate()
+    http.respond_with(403, text="<h1>Forbidden</h1>")
+
+    assert phpipam.api_read("sections")
+    assert fake_phpipam.logins == 2
