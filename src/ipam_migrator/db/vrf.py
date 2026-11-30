@@ -39,12 +39,13 @@ class VRF(Object):
                  enforce_unique=False,
                  name=None, description=None):
         '''
-        VLAN group object constructor.
+        VRF object constructor. A VRF without a route distinguisher
+        (rd is None or blank) gets rd None.
         '''
 
         super().__init__(vrf_id, name, description)
 
-        self.rd = str(rd)
+        self.rd = str(rd).strip() if rd is not None and str(rd).strip() else None
         self.enforce_unique = bool(enforce_unique)
 
 
@@ -53,7 +54,10 @@ class VRF(Object):
         String representation of a VRF.
         '''
 
-        ret = "VRF {} with rd '{}'".format(self.id_get(), self.rd)
+        if self.rd is not None:
+            ret = "VRF {} with rd '{}'".format(self.id_get(), self.rd)
+        else:
+            ret = "VRF {} with no rd".format(self.id_get())
         if self.name:
             ret += " name '{}'".format(self.name)
         if self.description:

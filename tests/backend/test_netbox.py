@@ -309,6 +309,81 @@ def test_multiple_existing_matches_are_a_warning(netbox, fake_netbox, caplog):
 
 
 #
+# VRFs without a route distinguisher
+#
+
+
+def test_vrfs_without_rd_stay_separate(netbox, fake_netbox):
+    netbox.database_write(Database("input", vrfs={
+        1: VRF(1, None, name="red"),
+        2: VRF(2, None, name="blue"),
+        3: VRF(3, "65000:3", name="green"),
+    }))
+
+    vrfs = by_key(fake_netbox.all("vrfs"), "name")
+    assert sorted(vrfs) == ["blue", "green", "red"]
+    assert vrfs["red"]["rd"] is None and vrfs["blue"]["rd"] is None
+    assert vrfs["green"]["rd"] == "65000:3"
+
+
+def test_vrf_without_rd_rerun(netbox, fake_netbox, http):
+    database = Database("input", vrfs={1: VRF(1, None, name="red")},
+                        prefixes={1: Prefix(1, "10.0.0.0/24", vrf_id=1)})
+
+    netbox.database_write(database)
+    netbox.database_write(database)
+
+    vrf, = fake_netbox.all("vrfs")
+    prefix, = fake_netbox.all("prefixes")
+    assert related_id(prefix, "vrf") == vrf["id"]
+    assert len(http.methods("POST")) == 2
+
+
+def test_vrf_without_rd_does_not_match_vrf_with_rd(netbox, fake_netbox):
+    existing = fake_netbox.seed("vrfs", name="red", rd="65000:1", description="keep me")
+
+    netbox.database_write(Database("input", vrfs={1: VRF(1, None, name="red")}))
+
+    assert fake_netbox.objects["vrfs"][existing["id"]] == existing
+    assert sorted(str(vrf["rd"]) for vrf in fake_netbox.all("vrfs")) == ["65000:1", "None"]
+
+
+def test_vrf_without_rd_updates_existing_vrf_without_rd(netbox, fake_netbox):
+    existing = fake_netbox.seed("vrfs", name="red", rd=None, description="old")
+
+    netbox.database_write(Database("input", vrfs={1: VRF(1, None, name="red",
+                                                          description="new")}))
+
+    vrf, = fake_netbox.all("vrfs")
+    assert (vrf["id"], vrf["name"], vrf["rd"], vrf["description"]) == \
+        (existing["id"], "red", None, "new")
+
+
+def test_vrfs_without_rd_with_the_same_name(netbox, fake_netbox, caplog):
+    database = Database("input",
+                        vrfs={1: VRF(1, None, name="red"), 2: VRF(2, "", name="red")},
+                        prefixes={1: Prefix(1, "10.0.0.0/24", vrf_id=1),
+                                  2: Prefix(2, "10.0.0.0/24", vrf_id=2)})
+
+    with caplog.at_level(logging.WARNING):
+        netbox.database_write(database)
+        netbox.database_write(database)
+
+    vrfs = by_key(fake_netbox.all("vrfs"), "name")
+    assert sorted(vrfs) == ["red", "red (2)"]
+    assert "more than one VRF without an RD named 'red'" in caplog.text
+    assert sorted(related_id(p, "vrf") for p in fake_netbox.all("prefixes")) == \
+        sorted([vrfs["red"]["id"], vrfs["red (2)"]["id"]])
+
+
+def test_vrf_without_rd_or_name(netbox, fake_netbox):
+    netbox.database_write(Database("input", vrfs={7: VRF(7, None)}))
+
+    vrf, = fake_netbox.all("vrfs")
+    assert (vrf["name"], vrf["rd"]) == ("vrf-7", None)
+
+
+#
 # Reference remapping
 #
 

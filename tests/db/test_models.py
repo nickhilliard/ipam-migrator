@@ -196,25 +196,20 @@ def test_empty_database_str_is_valid_json():
 
 
 #
-# Known bugs
+# VRFs without a route distinguisher
 #
 
 
-@pytest.mark.xfail(reason="review #2: a VRF without an RD gets the RD 'None'", strict=True)
-def test_vrf_without_rd():
+@pytest.mark.parametrize("rd", [None, "", "  "])
+def test_vrf_without_rd(rd):
     # pylint: disable=missing-function-docstring
-    assert VRF(1, None, name="no-rd").rd is None
+    vrf = VRF(1, rd, name="no-rd")
+
+    assert vrf.rd is None
+    assert vrf.as_dict()["rd"] is None
+    assert str(vrf) == "VRF 1 with no rd name 'no-rd'"
 
 
-@pytest.mark.xfail(reason="review #2: VRFs without an RD are merged into one NetBox VRF",
-                   raises=AssertionError, strict=True)
-def test_vrfs_without_rd_stay_separate(netbox, fake_netbox):
+def test_vrf_rd_is_stripped():
     # pylint: disable=missing-function-docstring
-    netbox.database_write(Database("input", vrfs={
-        1: VRF(1, None, name="red"),
-        2: VRF(2, None, name="blue"),
-    }))
-
-    vrfs = fake_netbox.all("vrfs")
-    assert sorted(vrf["name"] for vrf in vrfs) == ["blue", "red"]
-    assert all(vrf["rd"] is None for vrf in vrfs)
+    assert VRF(1, " 65000:1 ").rd == "65000:1"

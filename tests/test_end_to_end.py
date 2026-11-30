@@ -155,6 +155,23 @@ def test_migration_without_subnets(migrate, fake_phpipam, fake_netbox):
     assert not fake_netbox.all("prefixes") and not fake_netbox.all("ip-addresses")
 
 
+def test_migration_vrfs_without_rd(migrate, fake_phpipam, fake_netbox):
+    fake_phpipam.add_vrf(1, None, name="red")
+    fake_phpipam.add_vrf(2, "", name="blue")
+    fake_phpipam.add_vlan(1, 100)
+    fake_phpipam.add_section(1)
+    fake_phpipam.add_subnet(10, 1, "10.0.0.0", 24, vrf_id=1)
+    fake_phpipam.add_subnet(11, 1, "10.0.0.0", 24, vrf_id=2)
+
+    migrate()
+    migrate()
+
+    vrfs = {vrf["name"]: vrf for vrf in fake_netbox.all("vrfs")}
+    assert sorted(vrfs) == ["blue", "red"]
+    assert sorted(related_id(p, "vrf") for p in fake_netbox.all("prefixes")) == \
+        sorted([vrfs["red"]["id"], vrfs["blue"]["id"]])
+
+
 @pytest.mark.xfail(reason="review #3: IP addresses lose their mask and are written as /32",
                    raises=AssertionError, strict=True)
 def test_ip_addresses_keep_their_mask(migrate, phpipam_data, fake_netbox):

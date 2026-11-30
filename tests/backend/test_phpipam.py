@@ -375,3 +375,10 @@ def test_vlan_get_group(domain_id, group_id):
     data = {"id": "7", "number": "300", "name": "v", "description": None, "domainId": domain_id}
 
     assert PhpIPAM.vlan_get(data, groups).group_id == group_id
+
+
+@pytest.mark.parametrize("rd", [None, ""])
+def test_vrf_get_without_rd(rd):
+    vrf = PhpIPAM.vrf_get({"id": "2", "rd": rd, "name": "red", "description": None})
+
+    assert vrf.rd is None

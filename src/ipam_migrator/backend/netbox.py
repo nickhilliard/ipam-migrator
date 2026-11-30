@@ -509,19 +509,43 @@ class NetBox(BaseBackend):
         vrfs_new = dict()
         vrfs_old_to_new = dict()
 
+        no_rd_names = set()
+
         for vrf in vrfs.values():
+            name = vrf.name if vrf.name else "vrf-{}".format(vrf.id_get())
+
+            if vrf.rd is not None:
+                # The RD identifies the VRF.
+                search_params = {"rd": vrf.rd}
+                match_func = self.vrf_rd_matcher(vrf.rd)
+            else:
+                # Without an RD, the name identifies the VRF, among NetBox
+                # VRFs that have no RD either. Names have to be unique for
+                # that, so later VRFs with a name already used get the
+                # input VRF ID added to their name.
+                if name in no_rd_names:
+                    unique_name = "{} ({})".format(name, vrf.id_get())
+                    self.logger.warning(
+                        "more than one VRF without an RD named '{}': "
+                        "writing {} as '{}'".format(name, vrf, unique_name),
+                    )
+                    name = unique_name
+                no_rd_names.add(name)
+                search_params = {"name": name}
+                match_func = self.vrf_no_rd_matcher(name)
+
             new_vrf = self.obj_write(
                 "vrfs",
-                {"rd": vrf.rd},
+                search_params,
                 {
-                    "name": vrf.name,
+                    "name": name,
                     # netbox will not accept a null description
                     "description": vrf.description if vrf.description else '',
                     "rd": vrf.rd,
                     "status": "active",
                 },
                 self.vrf_get,
-                lambda obj, vrf=vrf: str(obj["rd"]) == vrf.rd,
+                match_func,
             )
 
             vrfs_new[new_vrf.id_get()] = new_vrf
@@ -532,6 +556,24 @@ class NetBox(BaseBackend):
         self.logger.info("Wrote {} VRFs.".format(count))
 
         return (vrfs_new, vrfs_old_to_new)
+
+
+    @staticmethod
+    def vrf_rd_matcher(rd):
+        '''
+        Match function for NetBox VRFs with the given RD.
+        '''
+
+        return lambda obj: obj["rd"] == rd
+
+
+    @staticmethod
+    def vrf_no_rd_matcher(name):
+        '''
+        Match function for NetBox VRFs without an RD, with the given name.
+        '''
+
+        return lambda obj: not obj["rd"] and obj["name"] == name
 
 
     def vlan_groups_write(self, vlan_groups):
