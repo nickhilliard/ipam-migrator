@@ -105,20 +105,26 @@ class PhpIPAM(BaseBackend):
     '''
 
 
-    # pylint: disable=too-many-public-methods
+    # pylint: disable=too-many-public-methods,too-many-instance-attributes
 
 
     # ID of the phpIPAM default L2 domain, which always exists.
     DEFAULT_L2_DOMAIN_ID = 1
 
 
-    # pylint: disable=too-many-arguments
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
     def __init__(self,
                  logger, name,
                  api_endpoint, api_auth_method,
-                 api_auth_data, api_ssl_verify):
+                 api_auth_data, api_ssl_verify,
+                 api_ssl_cert=None):
         '''
         phpIPAM API backend constructor.
+
+        api_ssl_verify is True or False to verify the server's TLS
+        certificate (or not), or the path of a CA bundle to verify it
+        with. api_ssl_cert is the path of a PEM file with a client
+        certificate and its private key, to present to the server.
         '''
 
         super().__init__(logger, name)
@@ -139,6 +145,7 @@ class PhpIPAM(BaseBackend):
             )
 
         self.api_ssl_verify = api_ssl_verify
+        self.api_ssl_cert = api_ssl_cert
         if not self.api_ssl_verify:
             # Try to suppress urllib3's InsecureRequestWarning.
             # disable_warnings is not available on all urllib3 versions.
@@ -181,6 +188,7 @@ class PhpIPAM(BaseBackend):
                 "{}/user/".format(self.api_endpoint),
                 auth=requests.auth.HTTPBasicAuth(self.api_user, self.api_pass),
                 verify=self.api_ssl_verify,
+                cert=self.api_ssl_cert,
             )
 
             if not response.text:
@@ -220,6 +228,7 @@ class PhpIPAM(BaseBackend):
             headers={"phpipam-token": self.token},
             data=data,
             verify=self.api_ssl_verify,
+            cert=self.api_ssl_cert,
         )
 
         if not response.text:
@@ -247,6 +256,7 @@ class PhpIPAM(BaseBackend):
             "{}/{}/".format(self.api_endpoint, command),
             headers={"phpipam-token": self.token},
             verify=self.api_ssl_verify,
+            cert=self.api_ssl_cert,
         )
 
         if not response.text:

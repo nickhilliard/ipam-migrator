@@ -96,13 +96,19 @@ class NetBox(BaseBackend):
     # pylint: disable=too-many-public-methods
 
 
-    # pylint: disable=too-many-arguments
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
     def __init__(self,
                  logger, name,
                  api_endpoint, api_auth_method,
-                 api_auth_data, api_ssl_verify):
+                 api_auth_data, api_ssl_verify,
+                 api_ssl_cert=None):
         '''
         NetBox API backend constructor.
+
+        api_ssl_verify is True or False to verify the server's TLS
+        certificate (or not), or the path of a CA bundle to verify it
+        with. api_ssl_cert is the path of a PEM file with a client
+        certificate and its private key, to present to the server.
         '''
 
         super().__init__(logger, name)
@@ -126,6 +132,7 @@ class NetBox(BaseBackend):
             )
 
         self.api_ssl_verify = api_ssl_verify
+        self.api_ssl_cert = api_ssl_cert
         if not self.api_ssl_verify:
             # Try to uppress urllib3's InsecureRequestWarning.
             # disable_warnings is not available on all urllib3 versions.
@@ -206,7 +213,12 @@ class NetBox(BaseBackend):
 
         self.api_authenticate()
 
-        response = requests.get(uri, auth=HTTPTokenAuth(self.token), verify=self.api_ssl_verify)
+        response = requests.get(
+            uri,
+            auth=HTTPTokenAuth(self.token),
+            verify=self.api_ssl_verify,
+            cert=self.api_ssl_cert,
+        )
 
         if not response.text:
             raise APIReadError(response.status_code, "(empty response)")
@@ -268,6 +280,7 @@ class NetBox(BaseBackend):
             auth=HTTPTokenAuth(self.token),
             data=json.dumps(data),
             verify=self.api_ssl_verify,
+            cert=self.api_ssl_cert,
             headers={"Content-Type": "application/json"}
         )
 

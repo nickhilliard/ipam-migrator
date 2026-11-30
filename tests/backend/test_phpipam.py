@@ -422,3 +422,25 @@ def test_ip_address_get_with_vrf():
     }, prefix_length=24, vrf_id=3)
 
     assert ip_address.vrf_id == 3
+
+
+def test_tls_files_are_passed_on(logger, fake_phpipam, http):
+    fake_phpipam.add_section(1)
+    backend = PhpIPAM(logger, "input", "https://phpipam.test/api/app", "login",
+                      ["apiuser", "s3cret"], "/etc/ca.pem", api_ssl_cert="/etc/client.pem")
+    fake_phpipam.bulk_get = True
+
+    backend.api_read("sections")
+    backend.api_controller_methods("vlans")
+
+    assert [call[0] for call in http.calls] == ["POST", "GET", "OPTIONS"]
+    assert all(call[2]["verify"] == "/etc/ca.pem" for call in http.calls)
+    assert all(call[2]["cert"] == "/etc/client.pem" for call in http.calls)
+
+
+def test_no_client_cert_by_default(phpipam, fake_phpipam, http):
+    fake_phpipam.add_section(1)
+
+    phpipam.api_read("sections")
+
+    assert all(call[2]["cert"] is None for call in http.calls)

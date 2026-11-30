@@ -99,6 +99,30 @@ def test_ssl_verify_setting_is_passed_on(logger, http):
     assert [call[2]["verify"] for call in http.calls] == [False, False]
 
 
+def test_tls_files_are_passed_on(logger, http):
+    backend = NetBox(logger, "output", "https://netbox.test/api", "token", ["t"],
+                     "/etc/ca.pem", api_ssl_cert="/etc/client.pem")
+    http.respond_with(200, {"results": []})
+    http.respond_with(201, {"id": 1})
+    http.respond_with(200, {"id": 1})
+
+    backend.api_read("ipam", "vlans")
+    backend.api_post("ipam", "vlans", data={})
+    backend.api_put("ipam", "vlans", 1, data={})
+
+    assert [call[0] for call in http.calls] == ["GET", "POST", "PUT"]
+    assert all(call[2]["verify"] == "/etc/ca.pem" for call in http.calls)
+    assert all(call[2]["cert"] == "/etc/client.pem" for call in http.calls)
+
+
+def test_no_client_cert_by_default(netbox, http):
+    http.respond_with(200, {"results": []})
+
+    netbox.api_read("ipam", "vlans")
+
+    assert http.calls[0][2]["cert"] is None
+
+
 def test_api_get_returns_results(netbox, http):
     http.respond_with(200, {"count": 1, "next": None, "results": [{"id": 1}]})
     assert netbox.api_read("ipam", "vlans") == [{"id": 1}]

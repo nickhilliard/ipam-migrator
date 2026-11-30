@@ -83,6 +83,8 @@ class Endpoint:
     secret: str = dataclasses.field(repr=False)
     secret_source: str
     verify_tls: bool
+    ca_bundle: str = None
+    cert: str = None
 
     def auth_method(self):
         '''
@@ -225,6 +227,19 @@ def argparser_create():
             default=True,
             help="verify the {} endpoint's TLS certificate".format(name),
         )
+        group.add_argument(
+            "--{}-ca-bundle".format(name),
+            metavar="FILE",
+            help="verify the {} endpoint's TLS certificate with the CA certificates in FILE "
+                 "(PEM), or in a directory of hashed CA certificates, instead of the "
+                 "default CAs".format(name),
+        )
+        group.add_argument(
+            "--{}-cert".format(name),
+            metavar="FILE",
+            help="present the TLS client certificate in FILE to the {} endpoint: a PEM "
+                 "file with the certificate and its unencrypted private key".format(name),
+        )
 
     argparser.add_argument(
         "--dry-run",
@@ -290,7 +305,7 @@ def args_parse(argv=None, environ=None):
 
     output_given = any(
         getattr(args, "output_{}".format(option)) is not None
-        for option in ("type", "url", "user", "secret")
+        for option in ("type", "url", "user", "secret", "ca_bundle", "cert")
     )
     if output_given or not args.dry_run:
         if not output_given:
@@ -333,6 +348,18 @@ def endpoint_get(argparser, args, name, environ):
             env=secret_env,
         ))
 
+    ca_bundle = arg("ca_bundle")
+    if ca_bundle is not None:
+        if not arg("verify_tls"):
+            argparser.error("--{0}-ca-bundle can't be used with --no-{0}-verify-tls".format(name))
+        if not (os.path.isfile(ca_bundle) or os.path.isdir(ca_bundle)) or \
+           not os.access(ca_bundle, os.R_OK):
+            argparser.error("--{}-ca-bundle: can't read '{}'".format(name, ca_bundle))
+
+    cert = arg("cert")
+    if cert is not None and (not os.path.isfile(cert) or not os.access(cert, os.R_OK)):
+        argparser.error("--{}-cert: can't read '{}'".format(name, cert))
+
     return Endpoint(
         name=name,
         api_type=api_type,
@@ -341,6 +368,8 @@ def endpoint_get(argparser, args, name, environ):
         secret=secret,
         secret_source=secret_source,
         verify_tls=arg("verify_tls"),
+        ca_bundle=ca_bundle,
+        cert=cert,
     )
 
 
@@ -382,6 +411,10 @@ def endpoint_log(logger, endpoint):
     logger.debug("- secret: <redacted, length %i, from %s>",
                  len(endpoint.secret), endpoint.secret_source)
     logger.debug("- verify TLS: %s", str(endpoint.verify_tls).lower())
+    if endpoint.ca_bundle is not None:
+        logger.debug("- CA bundle: %s", endpoint.ca_bundle)
+    if endpoint.cert is not None:
+        logger.debug("- client certificate: %s", endpoint.cert)
 
 
 def backend_create(logger, endpoint):
@@ -393,5 +426,7 @@ def backend_create(logger, endpoint):
     return backend_class(
         logger, endpoint.name,
         endpoint.url, endpoint.auth_method(),
-        endpoint.auth_data(), endpoint.verify_tls,
+        endpoint.auth_data(),
+        endpoint.ca_bundle if endpoint.ca_bundle is not None else endpoint.verify_tls,
+        api_ssl_cert=endpoint.cert,
     )

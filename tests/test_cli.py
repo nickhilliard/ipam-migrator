@@ -161,12 +161,12 @@ def test_input_and_output_endpoints():
     assert vars(endpoints["input"]) == {
         "name": "input", "api_type": "phpipam", "url": "https://phpipam.test/api/app",
         "user": "apiuser", "secret": "s3cret", "secret_source": "--input-secret",
-        "verify_tls": True,
+        "verify_tls": True, "ca_bundle": None, "cert": None,
     }
     assert vars(endpoints["output"]) == {
         "name": "output", "api_type": "netbox", "url": "https://netbox.test/api",
         "user": None, "secret": "0123456789abcdef", "secret_source": "--output-secret",
-        "verify_tls": True,
+        "verify_tls": True, "ca_bundle": None, "cert": None,
     }
 
 
@@ -318,6 +318,79 @@ def test_verify_tls(flags, input_verify, output_verify):
     assert endpoints["output"].verify_tls is output_verify
 
 
+@pytest.fixture
+def tls_files(tmp_path):
+    '''
+    A CA bundle file, a directory of CA certificates, and a client
+    certificate file. Only their paths are used.
+    '''
+
+    (tmp_path / "ca.pem").write_text("-----BEGIN CERTIFICATE-----\n")
+    (tmp_path / "ca.d").mkdir()
+    (tmp_path / "client.pem").write_text("-----BEGIN CERTIFICATE-----\n")
+    return {name: str(tmp_path / name) for name in ("ca.pem", "ca.d", "client.pem")}
+
+
+def test_ca_bundle_and_cert(tls_files):
+    endpoints = parse(*INPUT, *OUTPUT,
+                      "--input-ca-bundle", tls_files["ca.pem"],
+                      "--input-cert", tls_files["client.pem"],
+                      "--output-ca-bundle", tls_files["ca.d"])
+
+    assert (endpoints["input"].ca_bundle, endpoints["input"].cert) == \
+        (tls_files["ca.pem"], tls_files["client.pem"])
+    assert (endpoints["output"].ca_bundle, endpoints["output"].cert) == (tls_files["ca.d"], None)
+
+
+@pytest.mark.parametrize("option, message", [
+    ("--input-ca-bundle", "--input-ca-bundle: can't read"),
+    ("--input-cert", "--input-cert: can't read"),
+    ("--output-ca-bundle", "--output-ca-bundle: can't read"),
+    ("--output-cert", "--output-cert: can't read"),
+])
+def test_missing_tls_file(capsys, tmp_path, option, message):
+    error = parse_error(capsys, *INPUT, *OUTPUT, option, str(tmp_path / "missing.pem"))
+
+    assert message in error
+
+
+def test_cert_must_be_a_file(capsys, tls_files):
+    error = parse_error(capsys, *INPUT, "--input-cert", tls_files["ca.d"], "--dry-run")
+
+    assert "--input-cert: can't read" in error
+
+
+@pytest.mark.parametrize("name", ["input", "output"])
+def test_ca_bundle_needs_verification(capsys, tls_files, name):
+    error = parse_error(capsys, *INPUT, *OUTPUT, "--{}-ca-bundle".format(name),
+                        tls_files["ca.pem"], "--no-{}-verify-tls".format(name))
+
+    assert "--{0}-ca-bundle can't be used with --no-{0}-verify-tls".format(name) in error
+
+
+def test_cert_without_verification(tls_files):
+    endpoint = parse(*INPUT, "--input-cert", tls_files["client.pem"], "--no-input-verify-tls",
+                     "--dry-run")["input"]
+
+    assert (endpoint.cert, endpoint.verify_tls) == (tls_files["client.pem"], False)
+
+
+def test_output_tls_option_alone_needs_the_output_endpoint(capsys, tls_files):
+    error = parse_error(capsys, *INPUT, "--output-ca-bundle", tls_files["ca.pem"], "--dry-run")
+
+    assert "--output-type is required" in error
+
+
+def test_tls_files_are_logged(monkeypatch, backends, caplog, tls_files):
+    # pylint: disable=unused-argument
+    with caplog.at_level(logging.DEBUG):
+        run_main(monkeypatch, "-ll", "debug", *INPUT, "--dry-run",
+                 "--input-ca-bundle", tls_files["ca.pem"], "--input-cert", tls_files["client.pem"])
+
+    assert "CA bundle: {}".format(tls_files["ca.pem"]) in caplog.text
+    assert "client certificate: {}".format(tls_files["client.pem"]) in caplog.text
+
+
 #
 # Dry run
 #
@@ -413,6 +486,20 @@ def test_backend_create_phpipam(logger):
     assert (backend.name, backend.api_endpoint, backend.api_auth_method, backend.api_user,
             backend.api_pass, backend.api_ssl_verify) == \
         ("input", "https://phpipam.test/api/app", "login", "apiuser", "s3cret", True)
+
+
+@pytest.mark.parametrize("ca_bundle, cert", [(True, False), (False, True), (True, True)])
+def test_backend_create_tls_files(logger, tls_files, ca_bundle, cert):
+    argv = [*INPUT, "--dry-run"]
+    if ca_bundle:
+        argv += ["--input-ca-bundle", tls_files["ca.pem"]]
+    if cert:
+        argv += ["--input-cert", tls_files["client.pem"]]
+
+    backend = ipam_migrator.backend_create(logger, parse(*argv)["input"])
+
+    assert backend.api_ssl_verify == (tls_files["ca.pem"] if ca_bundle else True)
+    assert backend.api_ssl_cert == (tls_files["client.pem"] if cert else None)
 
 
 def test_backend_create_netbox(logger):

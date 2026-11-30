@@ -94,9 +94,11 @@ Each endpoint is configured with its own options: `--input-*` for the database t
 usage: ipam-migrator [-h] [--input-type {netbox,phpipam}] [--input-url URL]
                      [--input-user USER] [--input-secret SECRET]
                      [--input-verify-tls | --no-input-verify-tls]
+                     [--input-ca-bundle FILE] [--input-cert FILE]
                      [--output-type {netbox}] [--output-url URL]
                      [--output-user USER] [--output-secret SECRET]
                      [--output-verify-tls | --no-output-verify-tls]
+                     [--output-ca-bundle FILE] [--output-cert FILE]
                      [--dry-run] [-l FILE] [-ll LEVEL]
 
 Transfer IPAM information between two (possibly differing) systems. Reads the
@@ -122,6 +124,13 @@ input endpoint:
                         default: $IPAM_MIGRATOR_INPUT_SECRET
   --input-verify-tls, --no-input-verify-tls
                         verify the input endpoint's TLS certificate
+  --input-ca-bundle FILE
+                        verify the input endpoint's TLS certificate with the
+                        CA certificates in FILE (PEM), or in a directory of
+                        hashed CA certificates, instead of the default CAs
+  --input-cert FILE     present the TLS client certificate in FILE to the
+                        input endpoint: a PEM file with the certificate and
+                        its unencrypted private key
 
 output endpoint:
   required, unless --dry-run is given
@@ -135,6 +144,13 @@ output endpoint:
                         default: $IPAM_MIGRATOR_OUTPUT_SECRET
   --output-verify-tls, --no-output-verify-tls
                         verify the output endpoint's TLS certificate
+  --output-ca-bundle FILE
+                        verify the output endpoint's TLS certificate with the
+                        CA certificates in FILE (PEM), or in a directory of
+                        hashed CA certificates, instead of the default CAs
+  --output-cert FILE    present the TLS client certificate in FILE to the
+                        output endpoint: a PEM file with the certificate and
+                        its unencrypted private key
 
 The secret (password or API token) for an endpoint can also be set in the
 environment variable IPAM_MIGRATOR_INPUT_SECRET or
@@ -148,6 +164,10 @@ The endpoint options are:
   * `--input-user` / `--output-user`: the user name, for phpIPAM only
   * `--input-secret` / `--output-secret`: the password (phpIPAM) or API token (NetBox)
   * `--no-input-verify-tls` / `--no-output-verify-tls`: don't verify the endpoint's TLS certificate
+  * `--input-ca-bundle` / `--output-ca-bundle`: verify the endpoint's TLS certificate with the CA certificates in this PEM file (or directory of hashed CA certificates), instead of the default CAs, e.g. for a server with a certificate from a private CA
+  * `--input-cert` / `--output-cert`: present the TLS client certificate in this file to the endpoint, for servers that require one (mutual TLS). The file is PEM, and holds the certificate followed by its unencrypted private key, e.g. `cat client.crt client.key > client.pem`
+
+The CA bundle and client certificate files are checked before connecting.
 
 Without `--dry-run`, all data is read from the input and written to the output, and the output options are required. With `--dry-run`, the input is read and logged, and nothing is written, which is useful for checking what would be migrated before actually sending it. Output options given with `--dry-run` are still checked, so `--dry-run` can be added to a full command line.
 
