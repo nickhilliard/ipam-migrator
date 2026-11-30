@@ -1023,6 +1023,59 @@ def test_database_check():
 
 
 #
+# phpIPAM data with no NetBox field of its own
+#
+
+
+@pytest.mark.parametrize("tag, status", [
+    ("Used", "active"), ("Reserved", "reserved"), ("DHCP", "dhcp"), ("Offline", "deprecated"),
+    ("Decommissioning", "active"), (None, "active"),
+])
+def test_address_tag_is_status(netbox, fake_netbox, tag, status):
+    netbox.database_write(Database("input", ip_addresses={
+        1: IPAddress(1, "10.0.0.5/24", tag=tag),
+    }))
+
+    ip_address, = fake_netbox.all("ip-addresses")
+    assert ip_address["status"]["value"] == status
+    assert ip_address["custom_fields"]["phpipam_tag"] == tag
+
+
+def test_address_fields_are_custom_fields(netbox, fake_netbox):
+    netbox.database_write(Database("input", ip_addresses={
+        1: IPAddress(1, "10.0.0.1/24", mac="00:00:5e:00:53:01", owner="ops", is_gateway=True),
+        2: IPAddress(2, "10.0.0.2/24"),
+    }))
+
+    first, second = sorted(fake_netbox.all("ip-addresses"), key=lambda ip: ip["address"])
+    assert first["custom_fields"] == {
+        "phpipam_id": 1, "phpipam_tag": None, "phpipam_mac": "00:00:5e:00:53:01",
+        "phpipam_owner": "ops", "phpipam_gateway": True,
+    }
+    assert second["custom_fields"]["phpipam_gateway"] is False
+
+
+def test_prefix_flags_section_and_container(netbox, fake_netbox):
+    netbox.database_write(Database("input", prefixes={
+        1: Prefix(1, "10.0.0.0/16", section_name="Datacenter"),
+        2: Prefix(2, "10.0.1.0/24", master_id=1, is_pool=True, is_full=True,
+                  section_name="Datacenter"),
+        3: Prefix(3, "10.0.2.0/24", master_id=99),  # in a folder: no prefix 99
+    }))
+
+    prefixes = by_key(fake_netbox.all("prefixes"), "prefix")
+    parent, child, other = prefixes["10.0.0.0/16"], prefixes["10.0.1.0/24"], \
+        prefixes["10.0.2.0/24"]
+    assert (parent["status"]["value"], parent["is_pool"], parent["mark_utilized"]) == \
+        ("container", False, False)
+    assert (child["status"]["value"], child["is_pool"], child["mark_utilized"]) == \
+        ("active", True, True)
+    assert other["status"]["value"] == "active"
+    assert parent["custom_fields"]["phpipam_section"] == "Datacenter"
+    assert other["custom_fields"]["phpipam_section"] is None
+
+
+#
 # phpIPAM IDs: the phpipam_id custom field
 #
 

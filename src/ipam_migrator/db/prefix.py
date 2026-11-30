@@ -41,10 +41,16 @@ class Prefix(Object):
                  is_pool=False,
                  description=None,
                  vlan_id=None, vrf_id=None,
-                 section_id=None):
+                 section_id=None,
+                 section_name=None,
+                 master_id=None,
+                 is_full=False):
         '''
-        Prefix object constructor. section_id is the ID of the section the
-        prefix is in, for input backends that have sections (phpIPAM).
+        Prefix object constructor. section_id and section_name are the
+        ID and name of the section the prefix is in, for input backends
+        that have sections (phpIPAM). master_id is the ID of the prefix
+        (or folder) this one is nested in, if any. is_full marks the
+        prefix as fully used.
         '''
 
         super().__init__(prefix_id, None, description)
@@ -57,6 +63,9 @@ class Prefix(Object):
         self.vlan_id = int(vlan_id) if vlan_id is not None else None
         self.vrf_id = int(vrf_id) if vrf_id is not None else None
         self.section_id = int(section_id) if section_id is not None else None
+        self.section_name = section_name
+        self.master_id = int(master_id) if master_id else None
+        self.is_full = bool(is_full)
 
 
     def __str__(self):
@@ -82,8 +91,11 @@ class Prefix(Object):
             "family": self.family,
 
             "is_pool": self.is_pool,
+            "is_full": self.is_full,
 
             "vlan_id": self.vlan_id,
             "vrf_id": self.vrf_id,
             "section_id": self.section_id,
+            "section_name": self.section_name,
+            "master_id": self.master_id,
         }

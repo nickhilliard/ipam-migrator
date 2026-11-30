@@ -97,6 +97,45 @@ CUSTOM_FIELDS = {
     },
 }
 
+def _phpipam_field(field_type, object_type, label, description):
+    '''
+    A custom field for phpIPAM data NetBox has no field for.
+    '''
+
+    return {
+        "type": field_type,
+        "object_types": [object_type],
+        "label": label,
+        "description": description + " (set by ipam-migrator)",
+        "group_name": "phpIPAM",
+        "filter_logic": "exact",
+        "ui_editable": "no",
+    }
+
+
+CUSTOM_FIELDS.update({
+    "phpipam_section": _phpipam_field("text", "ipam.prefix", "Section",
+                                      "The phpIPAM section of the subnet"),
+    "phpipam_tag": _phpipam_field("text", "ipam.ipaddress", "Tag",
+                                  "The phpIPAM tag of the address, e.g. Used or Reserved"),
+    "phpipam_mac": _phpipam_field("text", "ipam.ipaddress", "MAC address",
+                                  "The MAC address of the address in phpIPAM"),
+    "phpipam_owner": _phpipam_field("text", "ipam.ipaddress", "Owner",
+                                    "The owner of the address in phpIPAM"),
+    "phpipam_gateway": _phpipam_field("boolean", "ipam.ipaddress", "Gateway",
+                                      "Whether the address is its subnet's gateway in phpIPAM"),
+})
+
+# NetBox IP address statuses for phpIPAM address tags (lowercase). Other
+# tags (added in phpIPAM) are written as active; the tag itself is kept
+# in the phpipam_tag custom field.
+TAG_STATUSES = {
+    "used": "active",
+    "reserved": "reserved",
+    "dhcp": "dhcp",
+    "offline": "deprecated",
+}
+
 # The order to delete objects that are no longer in the input in: objects
 # before the objects they refer to.
 PRUNE_ORDER = ("ip-addresses", "prefixes", "vlans", "vlan-groups", "vrfs")
@@ -1332,6 +1371,8 @@ class NetBox(BaseBackend):
         prefixes_new = dict()
         prefixes_old_to_new = dict()
 
+        parents = {prefix.master_id for prefix in prefixes.values() if prefix.master_id}
+
         for prefix in prefixes.values():
             vrf_id, found = self.new_id_get(prefix.vrf_id, vrfs_old_to_new)
             if not found:
@@ -1353,6 +1394,8 @@ class NetBox(BaseBackend):
                 )
 
             description, description_comment = self.description_fit(prefix)
+            # A prefix that other prefixes are nested in is a container.
+            status = "container" if prefix.id_get() in parents else "active"
 
             new_prefix, written = self.obj_write_or_reject(
                 prefix,
@@ -1361,10 +1404,12 @@ class NetBox(BaseBackend):
                 {
                     "description": description,
                     "prefix": str(prefix.prefix),
-                    "is_pool": prefix.is_pool,
+                    "is_pool": bool(prefix.is_pool),
+                    "mark_utilized": prefix.is_full,
                     "vlan": vlan_id,
                     "vrf": vrf_id,
-                    "status": "active",
+                    "status": status,
+                    "custom_fields": {"phpipam_section": prefix.section_name},
                     **self.comments_data(description_comment),
                 },
                 self.prefix_get,
@@ -1433,11 +1478,17 @@ class NetBox(BaseBackend):
                 {
                     "description": description,
                     "address": self.ip_address_netbox_address(ip_address),
-                    "custom_fields": ip_address.custom_fields,
+                    "custom_fields": dict(
+                        ip_address.custom_fields,
+                        phpipam_tag=ip_address.tag,
+                        phpipam_mac=ip_address.mac,
+                        phpipam_owner=ip_address.owner,
+                        phpipam_gateway=ip_address.is_gateway,
+                    ),
                     "dns_name": dns_name,
                     "comments": comments,
                     "vrf": vrf_id,
-                    "status": "active",
+                    "status": TAG_STATUSES.get((ip_address.tag or "used").lower(), "active"),
                 },
                 self.ip_address_get,
                 lambda obj, ip_address=ip_address, vrf_id=vrf_id: (

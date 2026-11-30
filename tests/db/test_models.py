@@ -147,17 +147,27 @@ def test_as_dict_contents():
         "id": 2, "rd": "65000:1", "enforce_unique": True, "name": "n", "description": "d",
     }
     assert Prefix(3, "10.0.0.0/24", is_pool=True, description="d",
-                  vlan_id=1, vrf_id=2).as_dict() == {
+                  vlan_id=1, vrf_id=2, section_id=4, section_name="s", master_id=5,
+                  is_full=True).as_dict() == {
                       "id": 3, "prefix": "10.0.0.0/24", "family": 4, "is_pool": True,
-                      "description": "d", "vlan_id": 1, "vrf_id": 2, "section_id": None,
+                      "is_full": True, "description": "d", "vlan_id": 1, "vrf_id": 2,
+                      "section_id": 4, "section_name": "s", "master_id": 5,
                   }
     assert IPAddress(4, "2001:db8::1", description="d", custom_fields={"a": 1},
-                     hostname="h", note="n", vrf_id=2).as_dict() == {
+                     hostname="h", note="n", vrf_id=2, tag="Reserved", mac="00:00:5e:00:53:01",
+                     owner="ops", is_gateway=True).as_dict() == {
                          "id": 4, "address": "2001:db8::1", "prefix_length": None,
                          "family": 6, "description": "d",
                          "custom_fields": {"a": 1}, "hostname": "h", "note": "n", "vrf_id": 2,
-                         "prefix_id": None,
+                         "prefix_id": None, "tag": "Reserved", "mac": "00:00:5e:00:53:01",
+                         "owner": "ops", "is_gateway": True,
                      }
+
+
+def test_prefix_master_id_zero_is_none():
+    # pylint: disable=missing-function-docstring
+    assert Prefix(1, "10.0.0.0/24", master_id=0).master_id is None
+    assert Prefix(1, "10.0.0.0/24", master_id="7").master_id == 7
 
 
 def test_custom_fields_are_copied():

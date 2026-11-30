@@ -142,15 +142,26 @@ Permissions):
   administrator creates the custom fields below)
 * delete: the same IPAM object types, only to use `--prune`
 
-ipam-migrator keeps the phpIPAM ID of each object it writes in the NetBox
-custom field `phpipam_id` (integer, on VRFs, VLAN groups, VLANs, prefixes
-and IP addresses), and creates it if it is missing; it is shown in a
-"phpIPAM" group, and can't be edited in the NetBox UI. It is how a re-run
-finds the objects it wrote (see [Running again](#running-again)). An
-administrator can create it instead: Customization | Custom Fields | Add,
-with name `phpipam_id`, type Integer, those object types, filter logic
-Exact, and UI editable No. If it is missing, and the token can't create it,
-ipam-migrator stops before writing anything, with an error that says so.
+ipam-migrator keeps phpIPAM data that NetBox has no field for in NetBox
+custom fields, and creates them if they are missing, shown in a "phpIPAM"
+group, and not editable in the NetBox UI:
+
+| Custom field      | Type    | Object types                                      |
+|-------------------|---------|---------------------------------------------------|
+| `phpipam_id`      | Integer | VRF, VLAN group, VLAN, prefix, IP address         |
+| `phpipam_section` | Text    | prefix                                            |
+| `phpipam_tag`     | Text    | IP address                                        |
+| `phpipam_mac`     | Text    | IP address                                        |
+| `phpipam_owner`   | Text    | IP address                                        |
+| `phpipam_gateway` | Boolean | IP address                                        |
+
+`phpipam_id` is the ID of the phpIPAM object each NetBox object was
+written from: it is how a re-run finds the objects it wrote (see
+[Running again](#running-again)). An administrator can create the custom
+fields instead (Customization | Custom Fields | Add, with those names,
+types and object types, filter logic Exact, and UI editable No). If one is
+missing, and the token can't create it, ipam-migrator stops before writing
+anything, with an error that says so.
 
 NetBox 4.5 and later create v2 tokens, which look like
 `nbt_<key>.<token>`: use the whole value, including `nbt_` and the key, as
@@ -273,6 +284,28 @@ ipam-migrator can be run again to bring NetBox up to date with phpIPAM: it adds 
 Objects that are already up to date aren't written, so a re-run doesn't trigger NetBox event rules (e.g. webhooks) for them. Text is written, and compared, the way NetBox stores it: without whitespace at either end, and with DNS names in lowercase. The log shows how many objects of each type were written, and how many were unchanged.
 
 NetBox objects with a phpIPAM ID that is no longer in phpIPAM (e.g. a deleted address) are logged as warnings ("... is no longer in the input"). With `--prune`, they are deleted instead: IP addresses first, then prefixes, VLANs, VLAN groups and VRFs. NetBox objects without a phpIPAM ID are never deleted; if NetBox won't delete an object (e.g. a VRF that still has other prefixes), the error is logged, and ipam-migrator exits with status 1. Use one NetBox for one phpIPAM: objects with phpIPAM IDs from another phpIPAM would be taken as deleted. Duplicates written by versions before phpIPAM IDs were kept have no ID, so they aren't found: delete them in NetBox.
+
+### What is migrated
+
+| phpIPAM                              | NetBox                                                    |
+|--------------------------------------|-----------------------------------------------------------|
+| L2 domain (except the default)       | VLAN group                                                |
+| VLAN                                 | VLAN, in the VLAN group of its L2 domain                  |
+| VRF                                  | VRF                                                       |
+| subnet                               | prefix, in its VRF, with its VLAN                         |
+| subnet with nested subnets           | prefix with status Container                              |
+| subnet "Is pool"                     | prefix "Is a pool"                                        |
+| subnet "Mark as full"                | prefix "Mark utilized"                                    |
+| subnet's section                     | prefix custom field `phpipam_section`                     |
+| address                              | IP address, with its subnet's mask and VRF                |
+| address hostname                     | IP address DNS name (see below)                           |
+| address note                         | IP address comments                                       |
+| address tag Used, Reserved, DHCP, Offline | IP address status Active, Reserved, DHCP, Deprecated (other tags: Active); the tag is kept in `phpipam_tag` |
+| address MAC, owner, "is gateway"     | IP address custom fields `phpipam_mac`, `phpipam_owner`, `phpipam_gateway` |
+
+Folders aren't migrated (their subnets are). Not migrated either: sections
+themselves, customers, locations, devices and ports, nameservers, NAT,
+circuits, scanning and DNS settings, and phpIPAM's own custom fields.
 
 phpIPAM's hostname field is free text, but NetBox only accepts a valid DNS name as the DNS name of an address. An address whose hostname isn't one (e.g. `John's laptop`) is written without a DNS name, with `Hostname: ...` added to its comments, and a warning is logged.
 

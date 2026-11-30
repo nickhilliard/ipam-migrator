@@ -47,7 +47,11 @@ class IPAddress(Object):
                  note=None,
                  vrf_id=None,
                  prefix_length=None,
-                 prefix_id=None):
+                 prefix_id=None,
+                 tag=None,
+                 mac=None,
+                 owner=None,
+                 is_gateway=False):
         '''
         IPAddress object constructor. prefix_id is the ID of the input
         prefix the address was read from, if any.
@@ -80,6 +84,13 @@ class IPAddress(Object):
         self.custom_fields = custom_fields.copy() if custom_fields is not None else dict()
         self.hostname = hostname if hostname is not None else None
         self.note = note if note is not None else None
+        # The address's state in the input, e.g. "Used", "Reserved",
+        # "DHCP" or "Offline" (phpIPAM tags), its MAC address, its owner,
+        # and whether it is its subnet's gateway.
+        self.tag = tag
+        self.mac = mac
+        self.owner = owner
+        self.is_gateway = bool(is_gateway)
 
         # Grouping fields, in ascending order of scale.
         self.vrf_id = int(vrf_id) if vrf_id is not None else None
@@ -124,6 +135,10 @@ class IPAddress(Object):
             "custom_fields": self.custom_fields.copy(),
             "hostname": self.hostname,
             "note": self.note,
+            "tag": self.tag,
+            "mac": self.mac,
+            "owner": self.owner,
+            "is_gateway": self.is_gateway,
 
             "vrf_id": self.vrf_id,
             "prefix_id": self.prefix_id,

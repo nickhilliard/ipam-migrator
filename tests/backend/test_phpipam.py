@@ -350,7 +350,8 @@ def test_vlans_and_vrfs_are_read_first(phpipam, fake_phpipam, http):
     phpipam.database_read()
 
     assert [url.rsplit("/api/app/", 1)[1] for method, url, _ in http.calls if method == "GET"] \
-        == ["l2domains/", "vlans/", "vrfs/", "sections/", "sections/1/subnets/"]
+        == ["l2domains/", "vlans/", "vrfs/", "sections/", "sections/1/subnets/",
+            "addresses/tags/"]
 
 
 def test_phpipam_before_1_3_is_rejected(phpipam, fake_phpipam, http):
@@ -375,6 +376,65 @@ def test_other_vlan_read_errors_are_not_version_errors(phpipam, fake_phpipam):
 
     with pytest.raises(APIReadError, match="database is on fire"):
         phpipam.vlans_read()
+
+
+#
+# phpIPAM data with no NetBox field of its own
+#
+
+
+def test_address_tags_and_fields(phpipam, fake_phpipam):
+    fake_phpipam.add_section(1, name="Datacenter")
+    fake_phpipam.add_subnet(10, 1, "10.0.0.0", 24)
+    fake_phpipam.add_address(100, 10, "10.0.0.1", tag=3, mac=" 00:00:5e:00:53:01 ",
+                             owner="ops", is_gateway=1)
+    fake_phpipam.add_address(101, 10, "10.0.0.2")
+
+    database = phpipam.database_read(read_vlans=False, read_vrfs=False)
+
+    first, second = database.ip_addresses[100], database.ip_addresses[101]
+    assert (first.tag, first.mac, first.owner, first.is_gateway) == \
+        ("Reserved", "00:00:5e:00:53:01", "ops", True)
+    assert (second.tag, second.mac, second.owner, second.is_gateway) == ("Used", None, None, False)
+
+
+def test_custom_and_unknown_address_tags(phpipam, fake_phpipam):
+    fake_phpipam.routes["addresses/tags"].append({"id": 5, "type": "Decommissioning"})
+    fake_phpipam.add_section(1)
+    fake_phpipam.add_subnet(10, 1, "10.0.0.0", 24)
+    fake_phpipam.add_address(100, 10, "10.0.0.1", tag=5)
+    fake_phpipam.add_address(101, 10, "10.0.0.2", tag=9)
+
+    database = phpipam.database_read(read_vlans=False, read_vrfs=False)
+
+    assert [ip.tag for ip in database.ip_addresses.values()] == ["Decommissioning", "tag 9"]
+
+
+def test_address_tags_that_cant_be_read(phpipam, fake_phpipam, caplog):
+    fake_phpipam.errors["addresses/tags"] = (401, "Unauthorized")
+    del fake_phpipam.routes["addresses/tags"]
+    fake_phpipam.add_section(1)
+    fake_phpipam.add_subnet(10, 1, "10.0.0.0", 24)
+    fake_phpipam.add_address(100, 10, "10.0.0.1", tag=4)
+
+    with caplog.at_level(logging.WARNING):
+        database = phpipam.database_read(read_vlans=False, read_vrfs=False)
+
+    assert database.ip_addresses[100].tag == "DHCP"
+    assert "unable to read phpIPAM's address tags" in caplog.text
+
+
+def test_subnet_flags_section_and_nesting(phpipam, fake_phpipam):
+    fake_phpipam.add_section(1, name="Datacenter")
+    fake_phpipam.add_subnet(10, 1, "10.0.0.0", 16)
+    fake_phpipam.add_subnet(11, 1, "10.0.1.0", 24, masterSubnetId=10, isPool=1, isFull="1")
+
+    prefixes = phpipam.prefixes_read_from_sections(phpipam.sections_read())
+
+    parent, child = prefixes[10], prefixes[11]
+    assert (parent.master_id, parent.is_pool, parent.is_full, parent.section_name) == \
+        (None, False, False, "Datacenter")
+    assert (child.master_id, child.is_pool, child.is_full) == (10, True, True)
 
 
 #

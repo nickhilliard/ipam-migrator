@@ -128,6 +128,10 @@ class PhpIPAM(BaseBackend):
     # pylint: disable=abstract-method
 
 
+    # phpIPAM's built-in address tags, by ID, if its list of tags can't be
+    # read.
+    DEFAULT_TAGS = {1: "Offline", 2: "Used", 3: "Reserved", 4: "DHCP"}
+
     # ID of the phpIPAM default L2 domain, which always exists.
     DEFAULT_L2_DOMAIN_ID = 1
 
@@ -446,7 +450,7 @@ class PhpIPAM(BaseBackend):
                         )
                         continue
 
-                    prefixes[i] = self.prefix_get(data)
+                    prefixes[i] = self.prefix_get(data, section_name=sections[section_id].name)
                     self.logger.debug("found {}".format(prefixes[i]))
 
             except APIReadError as err:
@@ -467,6 +471,7 @@ class PhpIPAM(BaseBackend):
         '''
 
         ip_addresses = {}
+        tags = self.tags_read()
 
         self.logger.info("Searching for IP addresses used in found prefixes...")
 
@@ -480,6 +485,7 @@ class PhpIPAM(BaseBackend):
                         prefix_length=prefix.prefix.prefixlen,
                         vrf_id=prefix.vrf_id if prefix.vrf_id else None,
                         prefix_id=prefix_id,
+                        tags=tags,
                     )
                     self.logger.debug("found {}".format(ip_addresses[i]))
 
@@ -492,6 +498,23 @@ class PhpIPAM(BaseBackend):
         self.logger.info("Found {} IP addresses.".format(len(ip_addresses)))
 
         return ip_addresses
+
+
+    def tags_read(self):
+        '''
+        Read phpIPAM's address tags (e.g. "Used", "Reserved"): a dictionary
+        of tag names by ID. If they can't be read, phpIPAM's built-in tags
+        are used.
+        '''
+
+        try:
+            tags = {int(data["id"]): data["type"] for data in self.api_read("addresses", "tags")}
+        except (APIReadError, KeyError, TypeError, ValueError) as err:
+            self.logger.warning(
+                "unable to read phpIPAM's address tags ({}), using the built-in ones".format(err),
+            )
+            return dict(self.DEFAULT_TAGS)
+        return tags
 
 
     def vlan_groups_read(self):
@@ -648,21 +671,32 @@ class PhpIPAM(BaseBackend):
 
 
     @staticmethod
+    def flag_get(data, key):
+        '''
+        A phpIPAM flag (e.g. isPool) from the given data dictionary: False
+        if it is missing or empty.
+        '''
+
+        value = data.get(key)
+        if value is None or str(value).strip() == "":
+            return False
+        return phpipam_bool(value)
+
+
+    @staticmethod
     def is_folder(data):
         '''
         Whether the given subnet data dictionary is a phpIPAM folder.
         '''
 
-        is_folder = data.get("isFolder")
-        if is_folder is None or str(is_folder).strip() == "":
-            return False
-        return phpipam_bool(is_folder)
+        return PhpIPAM.flag_get(data, "isFolder")
 
 
     @staticmethod
-    def prefix_get(data):
+    def prefix_get(data, section_name=None):
         '''
-        Get a Prefix object from the given data dictionary.
+        Get a Prefix object from the given data dictionary, in the section
+        with the given name.
         '''
 
         return Prefix(
@@ -672,9 +706,12 @@ class PhpIPAM(BaseBackend):
             vlan_id=data["vlanId"],
             vrf_id=data["vrfId"],
             section_id=data.get("sectionId"),
+            section_name=section_name,
+            master_id=data.get("masterSubnetId"),
+            is_pool=PhpIPAM.flag_get(data, "isPool"),
+            is_full=PhpIPAM.flag_get(data, "isFull"),
             # Unused:.
             # linked_subnet - Linked IPv6 subnet
-            # masterSubnetId - Master subnet id for nested subnet (default: 0)
             # nameserverId - Id of nameserver to attach to subnet (default: 0)
             # showName - Controls weather subnet is displayed as IP address or
             #            Name in subnets menu (default: 0)
@@ -688,7 +725,6 @@ class PhpIPAM(BaseBackend):
             #            - (default: 0)
             # discoverSubnet - Controls if new hosts should be discovered for new host
             #                  scans (default: 0)
-            # isFull - Marks subnet as used (default: 0)
             # state - Assignes state (tag) to subnet (default: 1 – Used)
             # threshold - Subnet threshold
             # location - Location index
@@ -696,15 +732,23 @@ class PhpIPAM(BaseBackend):
         )
 
 
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
     @staticmethod
-    def ip_address_get(data, prefix_length=None, vrf_id=None, prefix_id=None):
+    def ip_address_get(data, prefix_length=None, vrf_id=None, prefix_id=None, tags=None):
         '''
         Get an IPAddress object from the given data dictionary.
 
         phpIPAM doesn't store a prefix length or VRF with an address:
         pass the prefix length and VRF ID of the address's subnet as
-        prefix_length and vrf_id, and the subnet's ID as prefix_id.
+        prefix_length and vrf_id, and the subnet's ID as prefix_id. tags
+        has phpIPAM's address tag names by ID (default: DEFAULT_TAGS).
         '''
+
+        tags = tags if tags is not None else PhpIPAM.DEFAULT_TAGS
+        tag_id = data.get("tag")
+        tag = tags.get(int(tag_id), "tag {}".format(tag_id)) if tag_id not in (None, "") \
+            else None
+
 
         return IPAddress(
             data["id"], # address_id
@@ -715,12 +759,12 @@ class PhpIPAM(BaseBackend):
             prefix_length=prefix_length,
             vrf_id=vrf_id,
             prefix_id=prefix_id,
+            tag=tag,
+            mac=(data.get("mac") or "").strip() or None,
+            owner=(data.get("owner") or "").strip() or None,
+            is_gateway=PhpIPAM.flag_get(data, "is_gateway"),
             # Unused:
             # subnetId - Id of subnet address belongs to
-            # is_gateway - Defines if address is presented as gateway
-            # mac - Mac address
-            # owner - Address owner
-            # tag - IP tag (online, offline, ...)
             # PTRignore - Controls if PTR should not be created
             # PTR - Id of PowerDNS PTR record
             # deviceId - Id of device address belongs to

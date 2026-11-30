@@ -42,6 +42,7 @@ import urllib.parse
 import pytest
 import requests
 
+from ipam_migrator.backend.netbox import CUSTOM_FIELDS
 from ipam_migrator.backend.netbox import NetBox
 from ipam_migrator.backend.phpipam import PhpIPAM
 
@@ -144,7 +145,12 @@ class FakePhpIPAM:
     '''
 
     def __init__(self):
-        self.routes = {}
+        # phpIPAM's built-in address tags.
+        self.routes = {"addresses/tags": [
+            {"id": tag_id, "type": name, "showtag": 1, "bgcolor": "#ffffff",
+             "fgcolor": "#000000", "compress": "No", "locked": "Yes", "updateTag": 1}
+            for tag_id, name in ((1, "Offline"), (2, "Used"), (3, "Reserved"), (4, "DHCP"))
+        ]}
         self.errors = {}
         self.bulk_get = True
         self.logins = 0
@@ -578,8 +584,8 @@ class FakeNetBox:
                 "vlan-groups": {"name": "", "slug": ""},
                 "vlans": {"name": "", "vid": None, "group": None, "status": ACTIVE,
                           "comments": ""},
-                "prefixes": {"prefix": None, "vrf": None, "vlan": None,
-                             "is_pool": False, "status": ACTIVE, "comments": ""},
+                "prefixes": {"prefix": None, "vrf": None, "vlan": None, "is_pool": False,
+                             "mark_utilized": False, "status": ACTIVE, "comments": ""},
                 "ip-addresses": {"address": None, "vrf": None, "dns_name": "",
                                  "comments": "", "status": ACTIVE},
             }[kind])
@@ -733,8 +739,9 @@ def fake_netbox(http):
     '''
 
     server = FakeNetBox()
-    # NetBox set up for ipam-migrator: tests of setting it up remove it.
-    server.add_custom_field("phpipam_id", "integer", label="phpIPAM ID", filter_logic="exact")
+    # NetBox set up for ipam-migrator: tests of setting it up remove them.
+    for name, spec in CUSTOM_FIELDS.items():
+        server.add_custom_field(name, **spec)
     http.add_server(NETBOX_ENDPOINT, server)
     return server
 
