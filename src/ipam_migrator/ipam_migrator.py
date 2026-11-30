@@ -36,7 +36,8 @@ from ipam_migrator.exception import AuthDataNotFoundError
 
 def main():
     '''
-    Main routine.
+    Main routine. Returns the exit status: 0 on success, 1 if the
+    migration (or the input-only read) failed.
     '''
 
     # pylint: disable=too-many-locals
@@ -128,6 +129,7 @@ def main():
     logger.debug("started logger")
 
     # Start main routine, with exception capture for logging purposes.
+    status = 0
     try:
         input_api_data = api_data_read(logger, args, "input")
         input_api_endpoint = input_api_data[0]
@@ -190,12 +192,15 @@ def main():
     # pylint: disable=broad-except
     except Exception as exc:
         logger.exception(exc)
+        status = 1
 
     # Main routine shutdown.
     logger.debug("stopping logger")
     logger.removeHandler(logger_streamhandler)
     if log:
         logger.removeHandler(logger_filehandler)
+
+    return status
 
 
 def api_data_read(logger, args, name):

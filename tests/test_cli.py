@@ -28,6 +28,7 @@ Tests for the command line interface in ipam_migrator.ipam_migrator.
 
 
 import logging
+import subprocess
 import sys
 
 import pytest
@@ -62,16 +63,15 @@ def reset_main_logger():
 
 def run_main(monkeypatch, *argv):
     '''
-    Run main() with the given arguments and return its exit status.
+    Run main() with the given arguments and return its exit status:
+    its return value, or the code of a SystemExit (from argparse).
     '''
 
     monkeypatch.setattr(sys, "argv", ["ipam-migrator", *argv])
     try:
-        # main() returns None today; a fix for review #8 may return a status.
-        status = ipam_migrator.main()  # pylint: disable=assignment-from-no-return
+        return ipam_migrator.main()
     except SystemExit as exc:
-        status = exc.code
-    return status or 0
+        return exc.code
 
 
 class RecordingBackend:
@@ -90,6 +90,16 @@ class RecordingBackend:
     def database_write(self, database):
         # pylint: disable=missing-function-docstring
         self.written = database
+
+
+class FailingBackend(RecordingBackend):
+    '''
+    A backend whose writes fail.
+    '''
+
+    def database_write(self, database):
+        # pylint: disable=missing-function-docstring
+        raise RuntimeError("NetBox is on fire")
 
 
 @pytest.fixture
@@ -265,14 +275,12 @@ def test_success_exits_zero(monkeypatch, backends):
     assert run_main(monkeypatch, INPUT, OUTPUT) == 0
 
 
-@pytest.mark.xfail(reason="review #8: failures exit with status 0", raises=AssertionError,
-                   strict=True)
 def test_failure_exits_non_zero(monkeypatch, caplog):
     with caplog.at_level(logging.ERROR):
         status = run_main(monkeypatch, "https://x,infoblox,key,k")
 
     assert "unknown input database backend type" in caplog.text
-    assert status != 0
+    assert status == 1
 
 
 @pytest.mark.xfail(reason="review #9: --log with a file name and no directory crashes",
@@ -284,3 +292,36 @@ def test_log_file_in_current_directory(monkeypatch, backends, tmp_path):
     run_main(monkeypatch, "-l", "run.log", INPUT)
 
     assert "Input database:" in (tmp_path / "run.log").read_text()
+
+
+def test_input_only_success_exits_zero(monkeypatch, backends):
+    # pylint: disable=unused-argument
+    assert run_main(monkeypatch, INPUT) == 0
+
+
+def test_write_failure_exits_non_zero(monkeypatch, caplog):
+    monkeypatch.setattr(ipam_migrator, "backend_create", FailingBackend)
+
+    with caplog.at_level(logging.ERROR):
+        status = run_main(monkeypatch, INPUT, OUTPUT)
+
+    assert status == 1
+    assert "NetBox is on fire" in caplog.text
+
+
+@pytest.mark.parametrize("argv, status", [
+    (["https://x,infoblox,key,k"], 1),
+    (["https://x,phpipam,login,user-without-password"], 1),
+    (["-iasv", "-naisv", INPUT], 2),
+    (["--help"], 0),
+])
+def test_python_m_exit_status(argv, status):
+    '''
+    The exit status of "python -m ipam_migrator", none of which reach
+    the network.
+    '''
+
+    result = subprocess.run([sys.executable, "-m", "ipam_migrator", *argv],
+                            capture_output=True, text=True, timeout=60, check=False)
+
+    assert result.returncode == status, result.stderr

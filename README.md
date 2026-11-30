@@ -125,6 +125,8 @@ optional arguments:
 
 Specifying both an input and output API endpoint will migrate all data from the input to the output. Specifying just an input API endpoint will make ipam-migrator read all data from the input and output it to the logger, which is useful for verifying that the information being migrated to an output is correct before actually sending it.
 
+ipam-migrator exits with status 0 on success, and 1 if reading or writing failed (the error is logged). Invalid command line arguments exit with status 2.
+
 For input from phpIPAM, assuming that phpIPAM is installed at https://www.example.com/phpipam/, and the App ID configured in phpIPAM is set to be `ipamexport`, use the following values:
   * INPUT-API-ENDPOINT: https://www.example.com/phpipam/api/ipamexport/
   * TYPE: `phpipam`
