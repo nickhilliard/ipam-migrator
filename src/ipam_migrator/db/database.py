@@ -60,13 +60,19 @@ class Database(object):
     def conflicts(self):
         '''
         Find objects that would be merged into one in the output: two or
-        more prefixes with the same prefix in the same VRF, or IP
-        addresses with the same address (whatever their prefix length)
-        in the same VRF. A VRF ID of None or 0 is the global table.
+        more VRFs with the same route distinguisher, prefixes with the
+        same prefix in the same VRF, or IP addresses with the same
+        address (whatever their prefix length) in the same VRF. A VRF ID
+        of None or 0 is the global table.
 
         Returns a list of messages, one for each set of objects that
         would be merged, naming them.
         '''
+
+        vrfs = {}
+        for vrf in self.vrfs.values():
+            if vrf.rd is not None:
+                vrfs.setdefault(vrf.rd, []).append(vrf)
 
         prefixes = {}
         for prefix in self.prefixes.values():
@@ -79,6 +85,13 @@ class Database(object):
             ip_addresses.setdefault(key, []).append(ip_address)
 
         messages = []
+
+        for rd, objs in vrfs.items():
+            if len(objs) > 1:
+                messages.append("VRF RD {}: {} input VRFs: {}".format(
+                    rd, len(objs),
+                    "; ".join(self.vrf_object_text(obj) for obj in objs),
+                ))
 
         for (network, vrf_id), objs in prefixes.items():
             if len(objs) > 1:
@@ -109,6 +122,21 @@ class Database(object):
             return "VRF ID {}".format(vrf_id)
         text = "VRF '{}'".format(vrf.name) if vrf.name else "VRF ID {}".format(vrf_id)
         return "{} (RD {})".format(text, vrf.rd) if vrf.rd else text
+
+
+    @staticmethod
+    def vrf_object_text(vrf):
+        '''
+        A description of an input VRF, for messages: its ID, name and
+        description.
+        '''
+
+        text = "ID {}".format(vrf.id_get())
+        if vrf.name:
+            text += " '{}'".format(vrf.name)
+        if vrf.description:
+            text += " ({})".format(vrf.description)
+        return text
 
 
     @staticmethod

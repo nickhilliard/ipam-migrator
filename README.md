@@ -297,12 +297,16 @@ global table, by default), a prefix or an IP address exists only once, so
 these would be merged into one NetBox object, keeping the data of only one
 of them.
 
-So before writing anything, ipam-migrator checks the input for prefixes
-with the same prefix in the same VRF, and IP addresses with the same
-address in the same VRF. If it finds any, it logs each one as an error,
-with the phpIPAM IDs of the subnets or addresses involved (and their
-sections or subnets, and descriptions), writes nothing, and exits with
-status 1. `--dry-run` does the same check, so run it first to get the
+Similarly, phpIPAM allows more than one VRF with the same route
+distinguisher, but in NetBox a VRF's RD is unique, so these VRFs (and
+their prefixes and addresses) would be merged into one NetBox VRF.
+
+So before writing anything, ipam-migrator checks the input for VRFs with
+the same RD, prefixes with the same prefix in the same VRF, and IP
+addresses with the same address in the same VRF. If it finds any, it logs
+each one as an error, with the phpIPAM IDs of the VRFs, subnets or
+addresses involved (and their names, sections or subnets, and
+descriptions), writes nothing, and exits with status 1. `--dry-run` does the same check, so run it first to get the
 list:
 
     ... [ERROR] would be merged: prefix 10.0.0.0/24 in the global table: 2 input prefixes: ID 10 (section 1) 'Customer A LAN'; ID 20 (section 2) 'Customer B LAN'
@@ -316,9 +320,12 @@ Fix these in phpIPAM, so that phpIPAM stays the source of truth:
    distinguisher if it has one, and set it as the VRF of each of those
    subnets. Their IP addresses are migrated into the same VRF (IP
    addresses take the VRF of their subnet).
-3. For the same address in more than one subnet in the same VRF (e.g. in
+3. For VRFs with the same RD, correct the RD of the wrong ones, or, if
+   they really are the same VRF, move the subnets of all but one of them
+   into that one, and delete the others.
+4. For the same address in more than one subnet in the same VRF (e.g. in
    a subnet and a subnet nested in it), remove the duplicate address.
-4. Run ipam-migrator with `--dry-run` again, until it finds nothing to
+5. Run ipam-migrator with `--dry-run` again, until it finds nothing to
    merge.
 
 ### Upgrading from the ENDPOINT,TYPE,AUTH-METHOD,... arguments

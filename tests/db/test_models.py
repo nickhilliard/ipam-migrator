@@ -300,6 +300,24 @@ def test_ip_address_conflict_ignores_prefix_length():
     ]
 
 
+def test_vrf_rd_conflict():
+    '''
+    phpIPAM doesn't require VRF RDs to be unique, but NetBox does.
+    '''
+
+    database = Database("input", vrfs={
+        1: VRF(1, "65000:1", name="red", description="Customer A"),
+        2: VRF(2, " 65000:1 ", name="blue"),
+        3: VRF(3, "65000:2", name="green"),
+        4: VRF(4, None, name="none-1"),
+        5: VRF(5, "", name="none-2"),
+    })
+
+    assert database.conflicts() == [
+        "VRF RD 65000:1: 2 input VRFs: ID 1 'red' (Customer A); ID 2 'blue'",
+    ]
+
+
 @pytest.mark.parametrize("vrfs, text", [
     ({1: VRF(1, None, name="blue")}, "VRF 'blue'"),
     ({1: VRF(1, "65000:9")}, "VRF ID 1 (RD 65000:9)"),

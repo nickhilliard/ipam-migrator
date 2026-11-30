@@ -300,6 +300,28 @@ def test_overlapping_sections_are_not_merged(monkeypatch, endpoint_args, overlap
     assert ("Input database:" in caplog.text) == dry_run
 
 
+def test_vrfs_with_the_same_rd_are_not_merged(monkeypatch, endpoint_args, fake_phpipam,
+                                               fake_netbox, http, caplog):
+    '''
+    phpIPAM allows two VRFs with the same RD, NetBox doesn't.
+    '''
+
+    # pylint: disable=too-many-arguments,too-many-positional-arguments,unused-argument
+    fake_phpipam.add_vrf(1, "65000:1", name="red")
+    fake_phpipam.add_vrf(2, "65000:1", name="blue")
+    fake_phpipam.add_vlan(1, 100)
+    fake_phpipam.add_section(1)
+    monkeypatch.setattr(sys, "argv", [
+        "ipam-migrator", *endpoint_args["input"], *endpoint_args["output"],
+    ])
+
+    assert ipam_migrator.main() == 1
+
+    errors = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+    assert errors[0] == "would be merged: VRF RD 65000:1: 2 input VRFs: ID 1 'red'; ID 2 'blue'"
+    assert not [call for call in http.calls if call[1].startswith("https://netbox.test/")]
+
+
 def test_overlapping_sections_in_vrfs(migrate, overlapping_sections, fake_netbox):
     '''
     The fix from the README: put one section's subnet in a VRF in phpIPAM.
