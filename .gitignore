@@ -1,16 +1,3 @@
-# l3overlayd build data
-/make-lint.log
-/make-test-lint.log
-
-/.tests/
-
-/default/l3overlay
-/systemd/l3overlay.service
-/init.d/l3overlay
-/upstart/l3overlay.conf
-
-###############
-
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
@@ -21,6 +8,8 @@ __pycache__/
 # Distribution / packaging
 .Python
 /env/
+/.venv/
+/venv/
 /build/
 /develop-eggs/
 /dist/

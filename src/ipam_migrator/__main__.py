@@ -1,6 +1,9 @@
-#!/usr/bin/env python3
 #
-# Copyright (c) 2017 Catalyst.net Ltd
+# IPAM database migration script
+# ipam_migrator/__main__.py - support for "python -m ipam_migrator"
+#
+# Copyright (c) 2026 Nick Hilliard
+#
 # This program is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
 # the Free Software Foundation, either version 3 of the License, or
@@ -15,7 +18,15 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #
 
-import setuptools
+'''
+Allow ipam-migrator to be run as "python -m ipam_migrator".
+'''
+
+
+import sys
+
+from ipam_migrator.ipam_migrator import main
+
 
 if __name__ == "__main__":
-    setuptools.setup()
+    sys.exit(main())

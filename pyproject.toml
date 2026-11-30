@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,7 +8,7 @@ version = "1.0.0"
 dependencies = [
   "requests",
 ]
-requires-python = ">=3.4"
+requires-python = ">=3.8"
 authors = [
   {name = "Callum Dickinson", email = "callum.dickinson@catalyst.net.nz"},
 ]
@@ -29,6 +29,14 @@ classifiers = [
     "Operating System :: POSIX :: Linux",
 
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+]
+
+[project.optional-dependencies]
+dev = [
+  "build",
+  "pylint",
 ]
 
 [project.urls]
@@ -39,3 +47,9 @@ Changelog = "https://github.com/nickhilliard/ipam-migrator/blob/master/CHANGELOG
 
 [project.scripts]
 ipam-migrator = "ipam_migrator.ipam_migrator:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pylint.main]
+disable = ["duplicate-code"]

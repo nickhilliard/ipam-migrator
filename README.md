@@ -7,32 +7,59 @@ IPAM data migration tool for between phpIPAM and NetBox. Currently supports read
 Prerequisites
 -------------
 
-The following software packages are required to use the `Makefile` features:
+* **Python**, version **3.8** or later (tested on 3.12), including the `venv`
+  module (on Debian/Ubuntu: `apt install python3-venv`)
 
-* **make**
-* **pylint**
-* **pip**
-
-The following Python modules are required to use `setup.py` to install ipam-migrator:
-
-* **setuptools**
-
-The following software packages are required to run ipam-migrator:
-
-* **Python**, version **3.4** or later
-* **requests**
+ipam-migrator is a standard Python package (configured entirely in
+`pyproject.toml`), so its runtime dependency (**requests**) and build
+dependency (**setuptools**) are fetched automatically by pip.
 
 
 Installation
 ------------
 
-ipam-migrator can be installed to the default location by simply using:
+Current distributions mark the system Python as externally managed (PEP 668)
+and refuse system-wide `pip install`, so install ipam-migrator into a
+virtualenv, or with pipx.
 
-    sudo make install
+With [pipx](https://pipx.pypa.io/) (manages the virtualenv for you and puts
+`ipam-migrator` on your `PATH`):
 
-By default, this will install the executables into `/usr/local/sbin`.
+    pipx install .
 
-See the `Makefile` for more details on how to change the installation locations.
+Or into a virtualenv of your choice:
+
+    python3 -m venv /opt/ipam-migrator
+    /opt/ipam-migrator/bin/pip install .
+
+The command is then `/opt/ipam-migrator/bin/ipam-migrator`; optionally link
+it somewhere on your `PATH`:
+
+    ln -s /opt/ipam-migrator/bin/ipam-migrator /usr/local/bin/
+
+The tool can also be run as `python -m ipam_migrator`.
+
+To upgrade, re-run the install command from an updated checkout
+(`pipx install --force .` or `pip install --upgrade .`). To uninstall,
+`pipx uninstall ipam-migrator`, or delete the virtualenv.
+
+
+Development
+-----------
+
+Install in editable mode with the development tools:
+
+    python3 -m venv .venv
+    .venv/bin/pip install -e '.[dev]'
+
+Lint (settings are in `pyproject.toml`):
+
+    .venv/bin/pylint src/ipam_migrator
+
+Build source and wheel distributions into `dist/`:
+
+    .venv/bin/python -m build
+
 
 phpIPAM Configuration
 ---------------------

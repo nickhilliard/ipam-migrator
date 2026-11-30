@@ -43,6 +43,7 @@ def main():
     # pylint: disable=too-many-statements
 
     argparser = argparse.ArgumentParser(
+        prog="ipam-migrator",
         description="Transfer IPAM information between two (possibly differing) systems",
     )
 
