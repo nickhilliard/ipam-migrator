@@ -1,1 +1,0 @@
-"""Device database objects."""

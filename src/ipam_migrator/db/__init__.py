@@ -1,6 +1,6 @@
 #
 # Migrator tool for phpIPAM-NetBox
-# migrator/db/__init__.py - Database object
+# ipam_migrator/db/__init__.py - database object types
 #
 # Copyright (c) 2017 Catalyst.net Ltd
 # This program is free software: you can redistribute it and/or modify
@@ -19,56 +19,6 @@
 
 
 '''
-Database object.
+Database object types: see ipam_migrator.db.database and the other
+modules in this package.
 '''
-
-
-import copy
-import ipaddress
-import json
-
-
-class Database(object):
-    '''
-    Database object.
-    '''
-
-
-    # pylint: disable=too-few-public-methods
-
-
-    # pylint: disable=too-many-arguments
-    def __init__(self,
-                 roles,
-                 ip_addresses, prefixes, aggregates,
-                 vlans, vlan_groups,
-                 vrfs):
-        '''
-        Database object constructor.
-        '''
-
-        self.roles = tuple(copy.deepcopy(roles))
-
-        self.ip_addresses = tuple(copy.deepcopy(ip_addresses))
-        self.prefixes = tuple(copy.deepcopy(prefixes))
-        self.aggregates = tuple(copy.deepcopy(aggregates))
-
-        self.vlans = tuple(copy.deepcopy(vlans))
-        self.vlan_groups = tuple(copy.deepcopy(vlan_groups))
-
-        self.vrfs = tuple(copy.deepcopy(vrfs))
-
-
-    def __str__(self):
-        return json.dumps({
-            "roles": self.roles,
-
-            "ip_addresses": self.ip_addresses,
-            "prefixes": self.prefixes,
-            "aggregates": self.aggregates,
-
-            "vlans": self.vlans,
-            "vlan_groups": self.vlan_groups,
-
-            "vrfs": self.vrfs,
-        }, sort_keys=True, indent=4)
