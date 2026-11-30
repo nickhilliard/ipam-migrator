@@ -398,11 +398,12 @@ class PhpIPAM(BaseBackend):
 
         self.logger.info("Searching for IP addresses used in found prefixes...")
 
-        for prefix_id in prefixes.keys():
+        for prefix_id, prefix in prefixes.items():
             try:
                 for data in self.api_read("subnets", prefix_id, "addresses"):
                     i = data["id"]
-                    ip_addresses[i] = self.ip_address_get(data)
+                    # An address takes the prefix length of its subnet.
+                    ip_addresses[i] = self.ip_address_get(data, prefix.prefix.prefixlen)
                     self.logger.debug("found {}".format(ip_addresses[i]))
 
             except APIReadError as err:
@@ -694,9 +695,12 @@ class PhpIPAM(BaseBackend):
 
 
     @staticmethod
-    def ip_address_get(data):
+    def ip_address_get(data, prefix_length=None):
         '''
         Get an IPAddress object from the given data dictionary.
+
+        phpIPAM doesn't store a prefix length with an address: pass the
+        prefix length of the address's subnet as prefix_length.
         '''
 
         return IPAddress(
@@ -705,6 +709,7 @@ class PhpIPAM(BaseBackend):
             description=data["description"],
             hostname=data["hostname"],
             note=data["note"],
+            prefix_length=prefix_length,
             # Unused:
             # subnetId - Id of subnet address belongs to
             # is_gateway - Defines if address is presented as gateway

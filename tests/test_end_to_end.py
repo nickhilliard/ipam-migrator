@@ -172,9 +172,11 @@ def test_migration_vrfs_without_rd(migrate, fake_phpipam, fake_netbox):
         sorted([vrfs["red"]["id"], vrfs["blue"]["id"]])
 
 
-@pytest.mark.xfail(reason="review #3: IP addresses lose their mask and are written as /32",
-                   raises=AssertionError, strict=True)
 def test_ip_addresses_keep_their_mask(migrate, phpipam_data, fake_netbox):
+    '''
+    IP addresses get the prefix length of their phpIPAM subnet.
+    '''
+
     # pylint: disable=unused-argument
     migrate()
 

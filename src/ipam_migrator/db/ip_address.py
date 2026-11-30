@@ -42,16 +42,35 @@ class IPAddress(Object):
                  custom_fields=None,
                  hostname=None,
                  note=None,
-                 vrf_id=None):
+                 vrf_id=None,
+                 prefix_length=None):
         '''
-        VLAN object constructor.
+        IPAddress object constructor.
+
+        address is an address ("192.0.2.1"), or an address with a prefix
+        length ("192.0.2.1/24"). The prefix length can also be given as
+        prefix_length; it is None if it isn't known.
         '''
 
         # Initialise database object with ID.
         super().__init__(address_id, None, description)
 
         # Internal fields.
-        self.address = ipaddress.ip_address(address)
+        if "/" in str(address):
+            interface = ipaddress.ip_interface(address)
+            if prefix_length is not None and int(prefix_length) != interface.network.prefixlen:
+                raise ValueError(
+                    "prefix length {} conflicts with address '{}'".format(prefix_length, address),
+                )
+            self.address = interface.ip
+            self.prefix_length = interface.network.prefixlen
+        else:
+            self.address = ipaddress.ip_address(address)
+            self.prefix_length = int(prefix_length) if prefix_length is not None else None
+            if self.prefix_length is not None:
+                # Validates the prefix length for the address family.
+                ipaddress.ip_interface((self.address, self.prefix_length))
+
         self.family = 6 if isinstance(self.address, ipaddress.IPv6Address) else 4
         self.custom_fields = custom_fields.copy() if custom_fields is not None else dict()
         self.hostname = hostname if hostname is not None else None
@@ -61,14 +80,27 @@ class IPAddress(Object):
         self.vrf_id = int(vrf_id) if vrf_id is not None else None
 
 
+    def with_prefix_length(self):
+        '''
+        The address with its prefix length ("192.0.2.1/24"), or just the
+        address if the prefix length isn't known.
+        '''
+
+        if self.prefix_length is None:
+            return str(self.address)
+        return "{}/{}".format(self.address, self.prefix_length)
+
+
     def __str__(self):
         '''
         String representation of an IPAddress.
         '''
 
         if self.description:
-            return "IP address {} with description '{}'".format(self.address, self.description)
-        return "IP address {}".format(self.address)
+            return "IP address {} with description '{}'".format(
+                self.with_prefix_length(), self.description,
+            )
+        return "IP address {}".format(self.with_prefix_length())
 
 
     def as_dict(self):
@@ -81,6 +113,7 @@ class IPAddress(Object):
             "description": self.description,
 
             "address": str(self.address),
+            "prefix_length": self.prefix_length,
             "family": self.family,
             "custom_fields": self.custom_fields.copy(),
             "hostname": self.hostname,

@@ -76,6 +76,38 @@ def test_ip_address_family(address, family):
     assert ip_address.address == ipaddress.ip_address(address)
 
 
+@pytest.mark.parametrize("address, prefix_length, text", [
+    ("192.0.2.1/24", None, "192.0.2.1/24"),
+    ("192.0.2.1", 24, "192.0.2.1/24"),
+    ("192.0.2.1", "24", "192.0.2.1/24"),
+    ("192.0.2.1/24", 24, "192.0.2.1/24"),
+    ("2001:db8::1/64", None, "2001:db8::1/64"),
+    ("192.0.2.1", None, "192.0.2.1"),
+])
+def test_ip_address_prefix_length(address, prefix_length, text):
+    # pylint: disable=missing-function-docstring
+    ip_address = IPAddress(1, address, prefix_length=prefix_length)
+
+    assert ip_address.address == ipaddress.ip_address(text.split("/")[0])
+    assert ip_address.with_prefix_length() == text
+    assert str(ip_address) == "IP address {}".format(text)
+    assert ip_address.as_dict()["prefix_length"] == \
+        (int(text.split("/")[1]) if "/" in text else None)
+
+
+@pytest.mark.parametrize("address, prefix_length", [
+    ("192.0.2.1", 33),
+    ("2001:db8::1", 129),
+    ("192.0.2.1", -1),
+    ("192.0.2.1/24", 25),
+    ("192.0.2.1/33", None),
+])
+def test_invalid_ip_address_prefix_length(address, prefix_length):
+    # pylint: disable=missing-function-docstring
+    with pytest.raises(ValueError):
+        IPAddress(1, address, prefix_length=prefix_length)
+
+
 @pytest.mark.parametrize("prefix, family", [
     ("192.0.2.0/24", 4),
     ("2001:db8::/32", 6),
@@ -120,7 +152,8 @@ def test_as_dict_contents():
                   }
     assert IPAddress(4, "2001:db8::1", description="d", custom_fields={"a": 1},
                      hostname="h", note="n", vrf_id=2).as_dict() == {
-                         "id": 4, "address": "2001:db8::1", "family": 6, "description": "d",
+                         "id": 4, "address": "2001:db8::1", "prefix_length": None,
+                         "family": 6, "description": "d",
                          "custom_fields": {"a": 1}, "hostname": "h", "note": "n", "vrf_id": 2,
                      }
 

@@ -558,6 +558,37 @@ class NetBox(BaseBackend):
         return (vrfs_new, vrfs_old_to_new)
 
 
+    def ip_address_netbox_address(self, ip_address):
+        '''
+        The address to write to NetBox for an IPAddress: the address
+        with its prefix length (the subnet mask), as NetBox expects.
+
+        A network or (IPv4) broadcast address is written as a host
+        address (/32 or /128) instead, as it can't be used as an
+        address in its own subnet. So is an address whose prefix
+        length isn't known.
+        '''
+
+        if ip_address.prefix_length is None:
+            return str(ip_address.address)
+
+        interface = ipaddress.ip_interface(ip_address.with_prefix_length())
+        network = interface.network
+        # /31, /32, /127 and /128 networks have no network or broadcast address.
+        if network.max_prefixlen - network.prefixlen > 1:
+            special = [network.network_address]
+            if interface.version == 4:
+                special.append(network.broadcast_address)
+            if interface.ip in special:
+                self.logger.warning(
+                    "{} is the network or broadcast address of {}, "
+                    "writing it as a host address".format(ip_address, network),
+                )
+                return str(ip_address.address)
+
+        return str(interface)
+
+
     @staticmethod
     def vrf_rd_matcher(rd):
         '''
@@ -740,7 +771,7 @@ class NetBox(BaseBackend):
                 {"address": str(ip_address.address), "vrf_id": self.search_id(vrf_id)},
                 {
                     "description": ip_address.description if ip_address.description else '',
-                    "address": str(ip_address.address),
+                    "address": self.ip_address_netbox_address(ip_address),
                     "custom_fields": ip_address.custom_fields,
                     "dns_name": ip_address.hostname if ip_address.hostname else '',
                     "comments": ip_address.note if ip_address.note else '',
@@ -788,7 +819,7 @@ class NetBox(BaseBackend):
 
         return IPAddress(
             data["id"], # ip_address_id
-            data["address"].split("/")[0], # address
+            data["address"], # address, with prefix length
             description=data["description"],
             custom_fields=data["custom_fields"] if "custom_fields" in data else None,
             vrf_id=NetBox.object_id_get(data, "vrf"),

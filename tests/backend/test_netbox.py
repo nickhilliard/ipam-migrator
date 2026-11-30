@@ -309,6 +309,75 @@ def test_multiple_existing_matches_are_a_warning(netbox, fake_netbox, caplog):
 
 
 #
+# IP address prefix lengths
+#
+
+
+@pytest.mark.parametrize("address, prefix_length, written", [
+    ("10.0.0.5", 24, "10.0.0.5/24"),
+    ("2001:db8::5", 64, "2001:db8::5/64"),
+    ("10.0.0.5", None, "10.0.0.5"),
+    ("10.0.0.0", 31, "10.0.0.0/31"),
+    ("10.0.0.1", 31, "10.0.0.1/31"),
+    ("10.0.0.5", 32, "10.0.0.5/32"),
+])
+def test_ip_address_is_written_with_prefix_length(netbox, http, address, prefix_length,
+                                                  written):
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
+    http.respond_with(200, {"results": []})
+    http.respond_with(201, {"id": 1, "address": written, "description": "",
+                            "custom_fields": {}, "vrf": None})
+
+    netbox.database_write(Database("input", ip_addresses={
+        1: IPAddress(1, address, prefix_length=prefix_length),
+    }))
+
+    post = http.methods("POST")[0]
+    assert json.loads(post[2]["data"])["address"] == written
+
+
+@pytest.mark.parametrize("address, prefix_length, written", [
+    ("10.0.0.0", 24, "10.0.0.0/32"),
+    ("10.0.0.255", 24, "10.0.0.255/32"),
+    ("2001:db8::", 64, "2001:db8::/128"),
+])
+def test_network_and_broadcast_addresses_are_written_as_hosts(netbox, fake_netbox, caplog,
+                                                              address, prefix_length, written):
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
+    with caplog.at_level(logging.WARNING):
+        netbox.database_write(Database("input", ip_addresses={
+            1: IPAddress(1, address, prefix_length=prefix_length),
+        }))
+
+    assert [ip["address"] for ip in fake_netbox.all("ip-addresses")] == [written]
+    assert "network or broadcast address" in caplog.text
+
+
+def test_rerun_fixes_address_written_without_prefix_length(netbox, fake_netbox):
+    '''
+    Addresses written as /32 by an earlier version are updated, not duplicated.
+    '''
+
+    existing = fake_netbox.seed("ip-addresses", address="10.0.0.5/32")
+
+    netbox.database_write(Database("input", ip_addresses={
+        1: IPAddress(1, "10.0.0.5", prefix_length=24),
+    }))
+
+    ip_address, = fake_netbox.all("ip-addresses")
+    assert (ip_address["id"], ip_address["address"]) == (existing["id"], "10.0.0.5/24")
+
+
+def test_ip_address_get_keeps_prefix_length():
+    ip_address = NetBox.ip_address_get({
+        "id": 3, "address": "10.0.0.5/24", "description": "", "custom_fields": {},
+        "vrf": None,
+    })
+
+    assert ip_address.with_prefix_length() == "10.0.0.5/24"
+
+
+#
 # VRFs without a route distinguisher
 #
 

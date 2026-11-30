@@ -164,8 +164,8 @@ def test_reads_addresses_from_all_prefixes(phpipam, fake_phpipam):
 
     database = phpipam.database_read(read_vlans=False, read_vrfs=False)
 
-    assert sorted(str(ip.address) for ip in database.ip_addresses.values()) == \
-        ["10.0.0.1", "10.0.0.2", "2001:db8::1"]
+    assert sorted(ip.with_prefix_length() for ip in database.ip_addresses.values()) == \
+        ["10.0.0.1/24", "10.0.0.2/24", "2001:db8::1/64"]
 
 
 @pytest.mark.parametrize("path", ["sections/1/subnets", "subnets/10/addresses"])
@@ -382,3 +382,11 @@ def test_vrf_get_without_rd(rd):
     vrf = PhpIPAM.vrf_get({"id": "2", "rd": rd, "name": "red", "description": None})
 
     assert vrf.rd is None
+
+
+def test_ip_address_get_with_prefix_length():
+    ip_address = PhpIPAM.ip_address_get({
+        "id": "100", "ip": "10.0.0.5", "description": None, "hostname": None, "note": None,
+    }, 24)
+
+    assert ip_address.with_prefix_length() == "10.0.0.5/24"
