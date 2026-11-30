@@ -125,7 +125,8 @@ that way, ipam-migrator stops with an error before reading anything else.
   * The App ID is used as a reference in the input endpoint URL, so set it
     to something short and relevant, e.g. `ipamexport`
   * Set App security to be `SSL with User token`
-5. Ensure that http basic auth is disabled entirely for phpIPAM. If basic auth is configured in Apache, then ipam-migrator will not work.
+5. Ensure that http basic auth is disabled entirely for phpIPAM. If basic auth is configured in
+   your web server for phpIPAM, then ipam-migrator will not work.
 6. Create a new username for API which has read access to all objects
 
 NetBox Configuration
@@ -170,6 +171,19 @@ older (v1) tokens as `Token` tokens. NetBox deprecated v1 tokens in 4.5,
 and plans to remove them in NetBox 5.0, so create a v2 token if your
 NetBox supports them.
 
+Ensure that http basic auth is disabled entirely for NetBox. If basic auth is configured in
+your web server for NetBox, then ipam-migrator will not work. For NetBox on
+Apache, you can do this with the following (assuming that the API handle is
+at /netbox/api):
+
+```
+<Location /netbox/api/>
+    Require all granted
+</Location>
+```
+
+Note that the same trick doesn't work with phpIPAM, which has a complex URI
+rewriting mechanism.
 
 Running
 -------
