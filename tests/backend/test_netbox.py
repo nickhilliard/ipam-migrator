@@ -687,19 +687,3 @@ def test_error_on_a_later_page(netbox, http):
 
     with pytest.raises(APIGetError, match="unhandled error code"):
         netbox.api_read("ipam", "vlans")
-
-
-@pytest.mark.xfail(reason="review #7: reading from NetBox crashes", raises=AttributeError,
-                   strict=True)
-def test_database_read(netbox, fake_netbox):
-    vrf = fake_netbox.seed("vrfs", name="red", rd="65000:1")
-    vlan = fake_netbox.seed("vlans", vid=100, name="servers")
-    fake_netbox.seed("prefixes", prefix="10.0.0.0/24", vrf=vrf["id"], vlan=vlan["id"])
-    fake_netbox.seed("ip-addresses", address="10.0.0.5/24", vrf=vrf["id"])
-
-    database = netbox.database_read()
-
-    assert [str(p.prefix) for p in database.prefixes.values()] == ["10.0.0.0/24"]
-    assert [str(ip.address) for ip in database.ip_addresses.values()] == ["10.0.0.5"]
-    assert [v.vid for v in database.vlans.values()] == [100]
-    assert [v.rd for v in database.vrfs.values()] == ["65000:1"]

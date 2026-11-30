@@ -352,6 +352,11 @@ class NetBox(BaseBackend):
                       read_vrfs=True):
         '''
         Read a Database object from the API backend.
+
+        Reading from NetBox isn't supported, and ipam-migrator rejects
+        --input-type netbox: this, and the *_read methods it uses, don't
+        work (they call .json() on the list api_read already returns).
+        Only writing to NetBox is used.
         '''
 
         vlans = self.vlans_read() if read_vlans else None

@@ -44,10 +44,11 @@ BACKENDS = {
 
 ENDPOINT_NAMES = ("input", "output")
 
-# Backend types that can be used for each endpoint: writing to phpIPAM
+# Backend types that can be used for each endpoint: reading from NetBox
+# isn't supported (see NetBox.database_read), and writing to phpIPAM
 # isn't implemented.
 ENDPOINT_TYPES = {
-    "input": ("netbox", "phpipam"),
+    "input": ("phpipam",),
     "output": ("netbox",),
 }
 
@@ -414,7 +415,7 @@ def legacy_api_data_message(legacy_api_data):
     options = []
     for name, data in zip(ENDPOINT_NAMES, legacy_api_data):
         fields = data.split(",", 4)
-        if len(fields) < 3:
+        if len(fields) < 3 or fields[1] not in ENDPOINT_TYPES[name]:
             options = None
             break
         options += ["--{}-type".format(name), fields[1], "--{}-url".format(name), fields[0]]

@@ -3,6 +3,8 @@ ipam-migrator
 
 IPAM data migration tool for between phpIPAM and NetBox. Currently supports reading from phpIPAM and writing to NetBox.
 
+Reading from NetBox isn't supported, and writing to phpIPAM isn't implemented: `--input-type netbox` and `--output-type phpipam` are rejected.
+
 
 Prerequisites
 -------------
@@ -91,7 +93,7 @@ Once ipam-migrator is installed and configured, it can be executed by simply run
 Each endpoint is configured with its own options: `--input-*` for the database to read, and `--output-*` for the database to write to. `ipam-migrator --help` documents them:
 
 ```
-usage: ipam-migrator [-h] [--input-type {netbox,phpipam}] [--input-url URL]
+usage: ipam-migrator [-h] [--input-type {phpipam}] [--input-url URL]
                      [--input-user USER] [--input-secret SECRET]
                      [--input-verify-tls | --no-input-verify-tls]
                      [--input-ca-bundle FILE] [--input-timeout SECONDS]
@@ -116,7 +118,7 @@ options:
 input endpoint:
   required
 
-  --input-type {netbox,phpipam}
+  --input-type {phpipam}
                         input backend type
   --input-url URL       input API endpoint URL
   --input-user USER     input user name (phpipam only)
@@ -168,7 +170,8 @@ precedence over these.
 ```
 
 The endpoint options are:
-  * `--input-type` / `--output-type`: the backend type, `phpipam` (input only) or `netbox`
+  * `--input-type`: the input backend type, `phpipam`
+  * `--output-type`: the output backend type, `netbox`
   * `--input-url` / `--output-url`: the API endpoint URL
   * `--input-user` / `--output-user`: the user name, for phpIPAM only
   * `--input-secret` / `--output-secret`: the password (phpIPAM) or API token (NetBox)

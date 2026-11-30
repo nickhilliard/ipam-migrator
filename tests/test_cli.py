@@ -175,11 +175,11 @@ def test_input_and_output_endpoints():
     }
 
 
-def test_endpoint_types_can_be_swapped():
-    endpoints = parse("--input-type", "netbox", "--input-url", "https://nb/api",
-                      "--input-secret", "t", "--dry-run")
+def test_netbox_is_not_an_input_type(capsys):
+    error = parse_error(capsys, "--input-type", "netbox", "--input-url", "https://nb/api",
+                        "--input-secret", "t", "--dry-run")
 
-    assert endpoints["input"].api_type == "netbox"
+    assert "argument --input-type: invalid choice: 'netbox'" in error
 
 
 @pytest.mark.parametrize("missing, message", [
@@ -267,14 +267,25 @@ def test_command_line_secret_comes_first():
 @pytest.mark.parametrize("argv, environ, message", [
     (["--input-type", "phpipam", "--input-url", "u", "--input-user", "x"], {},
      "the input password is required: use --input-secret or set IPAM_MIGRATOR_INPUT_SECRET"),
-    (["--input-type", "netbox", "--input-url", "u"], {},
-     "the input API token is required: use --input-secret or set IPAM_MIGRATOR_INPUT_SECRET"),
-    (["--input-type", "netbox", "--input-url", "u", "--input-secret", ""], {},
-     "the input API token is required"),
-    (["--input-type", "netbox", "--input-url", "u"], {"IPAM_MIGRATOR_INPUT_SECRET": ""},
-     "the input API token is required"),
-    (["--input-type", "netbox", "--input-url", "u"], {"IPAM_MIGRATOR_OUTPUT_SECRET": "x"},
-     "the input API token is required"),
+    (["--input-type", "phpipam", "--input-url", "u", "--input-user", "x",
+      "--input-secret", ""], {},
+     "the input password is required"),
+    (["--input-type", "phpipam", "--input-url", "u", "--input-user", "x"],
+     {"IPAM_MIGRATOR_INPUT_SECRET": ""},
+     "the input password is required"),
+    (["--input-type", "phpipam", "--input-url", "u", "--input-user", "x"],
+     {"IPAM_MIGRATOR_OUTPUT_SECRET": "x"},
+     "the input password is required"),
+    ([*INPUT, "--output-type", "netbox", "--output-url", "u"], {},
+     "the output API token is required: use --output-secret or set IPAM_MIGRATOR_OUTPUT_SECRET"),
+    ([*INPUT, "--output-type", "netbox", "--output-url", "u", "--output-secret", ""], {},
+     "the output API token is required"),
+    ([*INPUT, "--output-type", "netbox", "--output-url", "u"],
+     {"IPAM_MIGRATOR_OUTPUT_SECRET": ""},
+     "the output API token is required"),
+    ([*INPUT, "--output-type", "netbox", "--output-url", "u"],
+     {"IPAM_MIGRATOR_INPUT_SECRET": "x"},
+     "the output API token is required"),
 ])
 def test_missing_secret(capsys, argv, environ, message):
     assert message in parse_error(capsys, *argv, "--dry-run", environ=environ)
@@ -506,9 +517,9 @@ def test_migration(monkeypatch, backends):
     (["https://p/api/app,phpipam,login,apiuser,pass"],
      "use: ipam-migrator --input-type phpipam --input-url https://p/api/app "
      "--input-user apiuser --input-secret SECRET --dry-run"),
-    (["https://nb/api,netbox,token"],
-     "use: ipam-migrator --input-type netbox --input-url https://nb/api "
-     "--input-secret SECRET --dry-run"),
+    (["https://nb/api,netbox,token"], "see --help"),
+    (["https://p/api/app,phpipam,login,u,p", "https://p2/api/app,phpipam,login,u,p"],
+     "see --help"),
     (["https://x"], "see --help"),
 ])
 def test_legacy_api_data(capsys, argv, replacement):
@@ -590,9 +601,12 @@ def test_write_failure_exits_non_zero(monkeypatch, caplog):
 
 
 @pytest.mark.parametrize("argv, status", [
+    (["--input-type", "phpipam", "--input-url", "file:///nowhere", "--input-user", "u",
+      "--input-secret", "p", "--dry-run"], 1),
+    (["--input-type", "phpipam", "--input-url", "file:///nowhere", "--input-user", "u",
+      "--dry-run"], 2),
     (["--input-type", "netbox", "--input-url", "file:///nowhere", "--input-secret", "t",
-      "--dry-run"], 1),
-    (["--input-type", "netbox", "--input-url", "file:///nowhere", "--dry-run"], 2),
+      "--dry-run"], 2),
     (["https://x,phpipam,login,user,pass"], 2),
     (["--help"], 0),
 ])
