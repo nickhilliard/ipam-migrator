@@ -23,7 +23,6 @@ phpIPAM database backend.
 '''
 
 
-import datetime
 
 import requests
 
@@ -111,6 +110,10 @@ class PhpIPAM(BaseBackend):
     # ID of the phpIPAM default L2 domain, which always exists.
     DEFAULT_L2_DOMAIN_ID = 1
 
+    # Response codes for a request whose token phpIPAM rejected, e.g.
+    # because it expired.
+    TOKEN_REJECTED_CODES = (401, 403)
+
 
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     def __init__(self,
@@ -165,7 +168,6 @@ class PhpIPAM(BaseBackend):
 
         # Runtime fields.
         self.token = None
-        self.token_expires = None
 
 
     #
@@ -173,45 +175,94 @@ class PhpIPAM(BaseBackend):
     #
 
 
-    def api_authenticate(self):
+    def api_authenticate(self, renew=False):
         '''
-        Authenticate with the API backend.
+        Authenticate with the API backend, unless there already is a
+        token, or renew is True.
+
+        The token's expiry time from phpIPAM isn't used: it is in the
+        phpIPAM server's local time, without a time zone. Instead, the
+        token is used until phpIPAM rejects it (see api_request).
         '''
 
-        if self.token and not self.token_expires:
+        if self.token and not renew:
             return
-        elif self.token and \
-             self.token_expires and self.token_expires >= datetime.datetime.utcnow():
-            return
+
+        self.token = None
+        response = requests.post(
+            "{}/user/".format(self.api_endpoint),
+            auth=requests.auth.HTTPBasicAuth(self.api_user, self.api_pass),
+            verify=self.api_ssl_verify,
+            cert=self.api_ssl_cert,
+        )
+
+        if not response.text:
+            raise RuntimeError("ERROR {}: (empty response)".format(response.status_code))
+        elif response.text == "Authentication failed":
+            raise RuntimeError("ERROR {}: authentication failed".format(response.status_code))
+
+        obj = response.json()
+
+        if obj["success"]:
+            self.token = obj["data"]["token"]
         else:
-            response = requests.post(
-                "{}/user/".format(self.api_endpoint),
-                auth=requests.auth.HTTPBasicAuth(self.api_user, self.api_pass),
+            raise RuntimeError(
+                "ERROR {}: failed to receive authentication token from phpIPAM ({})".format(
+                    obj["code"],
+                    obj["message"],
+                ),
+            )
+
+
+    def api_request(self, method, *args, data=None):
+        '''
+        Send a request with the given method (a requests function) and
+        the token to the API backend, and return the response.
+
+        If phpIPAM rejects the token, e.g. because it expired, log in
+        again and send the request once more.
+        '''
+
+        command = "/".join((str(a) for a in args))
+
+        for attempt in range(2):
+            self.api_authenticate(renew=attempt > 0)
+
+            response = method(
+                "{}/{}/".format(self.api_endpoint, command),
+                headers={"phpipam-token": self.token},
+                data=data,
                 verify=self.api_ssl_verify,
                 cert=self.api_ssl_cert,
             )
 
-            if not response.text:
-                raise RuntimeError("ERROR {}: (empty response)".format(response.status_code))
-            elif response.text == "Authentication failed":
-                raise RuntimeError("ERROR {}: authentication failed".format(response.status_code))
-
-            obj = response.json()
-
-            if obj["success"]:
-                self.token = obj["data"]["token"]
-                # Example format: 2015-07-09 20:05:28
-                self.token_expires = datetime.datetime.strptime(
-                    obj["data"]["expires"],
-                    "%Y-%m-%d %H:%M:%S",
-                )
-            else:
-                raise RuntimeError(
-                    "ERROR {}: failed to receive authentication token from phpIPAM ({})".format(
-                        obj["code"],
-                        obj["message"],
+            if attempt == 0 and self.token_rejected(response):
+                self.logger.debug(
+                    "phpIPAM rejected the token for '{}' (HTTP {}), logging in again".format(
+                        command, response.status_code,
                     ),
                 )
+                continue
+
+            return response
+
+        return response
+
+
+    def token_rejected(self, response):
+        '''
+        Whether phpIPAM rejected the token of the request: the HTTP
+        status, or the code in the response, is 401 or 403.
+        '''
+
+        if response.status_code in self.TOKEN_REJECTED_CODES:
+            return True
+        try:
+            obj = response.json()
+        except ValueError:
+            return False
+        return isinstance(obj, dict) and not obj.get("success", True) and \
+            obj.get("code") in self.TOKEN_REJECTED_CODES
 
 
     def api_read(self, *args, data=None):
@@ -219,17 +270,7 @@ class PhpIPAM(BaseBackend):
         Read an object from the API backend.
         '''
 
-        self.api_authenticate()
-
-        command = "/".join((str(a) for a in args))
-
-        response = requests.get(
-            "{}/{}/".format(self.api_endpoint, command),
-            headers={"phpipam-token": self.token},
-            data=data,
-            verify=self.api_ssl_verify,
-            cert=self.api_ssl_cert,
-        )
+        response = self.api_request(requests.get, *args, data=data)
 
         if not response.text:
             raise APIReadError(response.status_code, "(empty response)")
@@ -248,16 +289,7 @@ class PhpIPAM(BaseBackend):
         See the comments for usage details.
         '''
 
-        self.api_authenticate()
-
-        command = "/".join((str(a) for a in args))
-
-        response = requests.options(
-            "{}/{}/".format(self.api_endpoint, command),
-            headers={"phpipam-token": self.token},
-            verify=self.api_ssl_verify,
-            cert=self.api_ssl_cert,
-        )
+        response = self.api_request(requests.options, *args)
 
         if not response.text:
             raise APIOptionsError(response.status_code, "(empty response)")

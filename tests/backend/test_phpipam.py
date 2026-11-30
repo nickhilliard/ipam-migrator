@@ -54,13 +54,79 @@ def test_logs_in_once_and_reuses_token(phpipam, fake_phpipam, http):
     assert [call[2]["headers"]["phpipam-token"] for call in gets] == ["token-1", "token-1"]
 
 
-def test_logs_in_again_after_token_expiry(phpipam, fake_phpipam):
+def test_logs_in_again_after_token_expiry(phpipam, fake_phpipam, http):
     fake_phpipam.add_section(1)
-    fake_phpipam.token_lifetime = -datetime.timedelta(minutes=1)
 
     phpipam.api_read("sections")
-    phpipam.api_read("sections")
+    fake_phpipam.clock = datetime.timedelta(hours=7)
+    assert phpipam.api_read("sections")
 
+    assert fake_phpipam.logins == 2
+    assert [call[0] for call in http.calls] == ["POST", "GET", "GET", "POST", "GET"]
+
+
+@pytest.mark.parametrize("utc_offset", [13, -12, 0])
+def test_server_time_zone_does_not_matter(phpipam, fake_phpipam, utc_offset):
+    '''
+    phpIPAM gives a token's expiry time in its local time. A server
+    ahead of UTC made expired tokens look valid; one behind UTC made
+    valid tokens look expired, so every request logged in again.
+    '''
+
+    fake_phpipam.add_section(1)
+    fake_phpipam.utc_offset = datetime.timedelta(hours=utc_offset)
+    fake_phpipam.token_lifetime = datetime.timedelta(hours=1)
+
+    for _ in range(3):
+        phpipam.api_read("sections")
+    assert fake_phpipam.logins == 1
+
+    fake_phpipam.clock = datetime.timedelta(hours=2)
+    for _ in range(3):
+        phpipam.api_read("sections")
+    assert fake_phpipam.logins == 2
+
+
+def test_expired_token_is_renewed_for_options(phpipam, fake_phpipam):
+    fake_phpipam.add_section(1)
+    phpipam.api_read("sections")
+    fake_phpipam.clock = datetime.timedelta(hours=7)
+
+    assert ("vlans",) in phpipam.api_controller_methods("vlans")
+    assert fake_phpipam.logins == 2
+
+
+def test_still_rejected_after_new_login(phpipam, fake_phpipam):
+    '''
+    A request that is rejected again with a new token (e.g. for lack of
+    permissions) is an error, and isn't retried again.
+    '''
+
+    fake_phpipam.errors["sections"] = (403, "Access denied")
+
+    with pytest.raises(APIReadError, match="Access denied"):
+        phpipam.api_read("sections")
+    assert fake_phpipam.logins == 2
+
+
+def test_other_errors_are_not_retried(phpipam, fake_phpipam):
+    fake_phpipam.errors["sections"] = (500, "boom")
+
+    with pytest.raises(APIReadError, match="boom"):
+        phpipam.api_read("sections")
+    assert fake_phpipam.logins == 1
+
+
+def test_token_rejected_in_body_only(phpipam, fake_phpipam, http):
+    '''
+    A rejection with HTTP status 200, and the code in the response body.
+    '''
+
+    fake_phpipam.add_section(1)
+    phpipam.api_read("sections")
+    http.respond_with(200, {"code": 403, "success": False, "message": "Token expired"})
+
+    assert phpipam.api_read("sections")
     assert fake_phpipam.logins == 2
 
 
@@ -109,9 +175,6 @@ def test_only_login_auth_is_supported(logger, method):
         PhpIPAM(logger, "input", "https://phpipam.test/api/app", method, ["x"], True)
 
 
-@pytest.mark.xfail(reason="review #11: a token the server rejects as expired is not renewed "
-                          "(e.g. when the server's local time is ahead of UTC)",
-                   raises=APIReadError, strict=True)
 def test_rejected_token_is_renewed(phpipam, fake_phpipam):
     fake_phpipam.add_section(1)
     phpipam.api_read("sections")

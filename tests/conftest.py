@@ -143,6 +143,7 @@ class FakeHTTP:
 
 
 class FakePhpIPAM:
+    # pylint: disable=too-many-instance-attributes
     '''
     In-memory phpIPAM API (app security "SSL with User token").
 
@@ -158,6 +159,31 @@ class FakePhpIPAM:
         self.logins = 0
         self.token_lifetime = datetime.timedelta(hours=6)
         self.rejected_tokens = set()
+        # Tokens expire like on a real server. Tests can move the
+        # server's clock forward (clock), and set its time zone
+        # (utc_offset), which the "expires" time of a token is in.
+        self.clock = datetime.timedelta(0)
+        self.utc_offset = datetime.timedelta(0)
+        self.token_expiry = {}
+
+    def now(self):
+        '''
+        The fake server's time, in UTC.
+        '''
+
+        return datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) + self.clock
+
+    def _token_error(self, kwargs):
+        '''
+        The error response for a missing, rejected or expired token, or None.
+        '''
+
+        token = kwargs.get("headers", {}).get("phpipam-token")
+        if not token or token not in self.token_expiry:
+            return self._error(401, "Please provide token")
+        if token in self.rejected_tokens or self.token_expiry[token] < self.now():
+            return self._error(403, "Token expired")
+        return None
 
     def handle(self, method, path, kwargs):
         # pylint: disable=missing-function-docstring,too-many-return-statements
@@ -165,12 +191,11 @@ class FakePhpIPAM:
         if method == "POST" and path == "user":
             return self._login(kwargs)
 
+        token_error = self._token_error(kwargs)
+        if token_error:
+            return token_error
+
         if method == "GET":
-            token = kwargs.get("headers", {}).get("phpipam-token")
-            if not token or not token.startswith("token-"):
-                return self._error(401, "Please provide token")
-            if token in self.rejected_tokens:
-                return self._error(403, "Token expired")
             if path in self.errors:
                 return self._error(*self.errors[path])
             if path in self.routes:
@@ -208,10 +233,12 @@ class FakePhpIPAM:
         if auth is None or (auth.username, auth.password) != (PHPIPAM_USER, PHPIPAM_PASS):
             return self._error(500, "Invalid username or password")
         self.logins += 1
-        now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
-        expires = now + self.token_lifetime
+        token = "token-{}".format(self.logins)
+        self.token_expiry[token] = self.now() + self.token_lifetime
+        # phpIPAM gives the expiry time in its local time, without a time zone.
+        expires = self.token_expiry[token] + self.utc_offset
         return FakeResponse(200, {"code": 200, "success": True, "data": {
-            "token": "token-{}".format(self.logins),
+            "token": token,
             "expires": expires.strftime("%Y-%m-%d %H:%M:%S"),
         }})
 
