@@ -1,0 +1,220 @@
+#
+# IPAM database migration script
+# tests/db/test_models.py - tests for the database object types
+#
+# Copyright (c) 2026 Nick Hilliard
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+#
+
+
+'''
+Tests for the database object types in ipam_migrator.db.
+'''
+
+
+import ipaddress
+import json
+
+import pytest
+
+from ipam_migrator.db.database import Database
+from ipam_migrator.db.ip_address import IPAddress
+from ipam_migrator.db.prefix import Prefix
+from ipam_migrator.db.vlan import VLAN
+from ipam_migrator.db.vrf import VRF
+
+
+#
+# Model constructors
+#
+
+
+def test_ids_and_numbers_are_coerced_to_int():
+    '''
+    phpIPAM sends IDs and numbers as strings.
+    '''
+
+    vlan = VLAN("5", "100", name="servers")
+    assert vlan.id_get() == 5
+    assert vlan.vid == 100
+
+    prefix = Prefix("7", "10.0.0.0/24", vlan_id="5", vrf_id="2")
+    assert (prefix.id_get(), prefix.vlan_id, prefix.vrf_id) == (7, 5, 2)
+
+    address = IPAddress("9", "10.0.0.1", vrf_id="2")
+    assert (address.id_get(), address.vrf_id) == (9, 2)
+
+
+def test_optional_references_default_to_none():
+    # pylint: disable=missing-function-docstring
+    prefix = Prefix(1, "10.0.0.0/24")
+    assert prefix.vlan_id is None
+    assert prefix.vrf_id is None
+    assert IPAddress(1, "10.0.0.1").vrf_id is None
+
+
+@pytest.mark.parametrize("address, family", [
+    ("192.0.2.1", 4),
+    ("2001:db8::1", 6),
+])
+def test_ip_address_family(address, family):
+    # pylint: disable=missing-function-docstring
+    ip_address = IPAddress(1, address)
+    assert ip_address.family == family
+    assert ip_address.address == ipaddress.ip_address(address)
+
+
+@pytest.mark.parametrize("prefix, family", [
+    ("192.0.2.0/24", 4),
+    ("2001:db8::/32", 6),
+])
+def test_prefix_family(prefix, family):
+    # pylint: disable=missing-function-docstring
+    obj = Prefix(1, prefix)
+    assert obj.family == family
+    assert obj.prefix == ipaddress.ip_network(prefix)
+
+
+@pytest.mark.parametrize("address", ["not-an-ip", "10.0.0.256", ""])
+def test_invalid_ip_address_is_rejected(address):
+    # pylint: disable=missing-function-docstring
+    with pytest.raises(ValueError):
+        IPAddress(1, address)
+
+
+@pytest.mark.parametrize("prefix", ["not-a-prefix", "10.0.0.0/33", "10.0.0.1/24"])
+def test_invalid_prefix_is_rejected(prefix):
+    '''
+    A prefix with host bits set is rejected as well as a malformed one.
+    '''
+
+    with pytest.raises(ValueError):
+        Prefix(1, prefix)
+
+
+def test_as_dict_contents():
+    # pylint: disable=missing-function-docstring
+    # Subset check, so that new VLAN fields don't break this test.
+    assert VLAN(1, 100, name="n", description="d").as_dict().items() >= {
+        "id": 1, "vid": 100, "name": "n", "description": "d",
+    }.items()
+    assert VRF(2, "65000:1", enforce_unique=True, name="n", description="d").as_dict() == {
+        "id": 2, "rd": "65000:1", "enforce_unique": True, "name": "n", "description": "d",
+    }
+    assert Prefix(3, "10.0.0.0/24", is_pool=True, description="d",
+                  vlan_id=1, vrf_id=2).as_dict() == {
+                      "id": 3, "prefix": "10.0.0.0/24", "family": 4, "is_pool": True,
+                      "description": "d", "vlan_id": 1, "vrf_id": 2,
+                  }
+    assert IPAddress(4, "2001:db8::1", description="d", custom_fields={"a": 1},
+                     hostname="h", note="n", vrf_id=2).as_dict() == {
+                         "id": 4, "address": "2001:db8::1", "family": 6, "description": "d",
+                         "custom_fields": {"a": 1}, "hostname": "h", "note": "n", "vrf_id": 2,
+                     }
+
+
+def test_custom_fields_are_copied():
+    # pylint: disable=missing-function-docstring
+    fields = {"a": 1}
+    ip_address = IPAddress(1, "10.0.0.1", custom_fields=fields)
+    fields["a"] = 2
+    assert ip_address.custom_fields == {"a": 1}
+
+
+def test_objects_compare_by_id():
+    # pylint: disable=missing-function-docstring
+    low, high = VLAN(1, 200), VLAN(2, 100)
+    assert low < high <= VLAN(2, 300)
+    assert high > low >= VLAN(1, 999)
+    assert low == VLAN(1, 999)
+    assert low != high
+    assert hash(low) == hash(VLAN(1, 999))
+    assert sorted([high, low]) == [low, high]
+
+
+#
+# Dry-run JSON dump
+#
+
+
+def test_database_defaults_to_empty():
+    # pylint: disable=missing-function-docstring
+    database = Database("input")
+    assert (database.ip_addresses, database.prefixes, database.vlans, database.vrfs) == \
+        ({}, {}, {}, {})
+
+
+def test_database_copies_its_input():
+    # pylint: disable=missing-function-docstring
+    vlans = {1: VLAN(1, 100)}
+    database = Database("input", vlans=vlans)
+    vlans[2] = VLAN(2, 200)
+    vlans[1].vid = 999
+    assert list(database.vlans) == [1]
+    assert database.vlans[1].vid == 100
+
+
+def test_database_str_is_valid_json():
+    '''
+    An input-only run logs str(database); it has to be valid JSON with
+    every object in it.
+    '''
+
+    database = Database(
+        "input",
+        ip_addresses={1: IPAddress(1, "10.0.0.1"), 2: IPAddress(2, "2001:db8::1")},
+        prefixes={1: Prefix(1, "10.0.0.0/24", vlan_id=1, vrf_id=1)},
+        vlans={1: VLAN(1, 100, name="servers")},
+        vrfs={1: VRF(1, "65000:1", name="customer")},
+    )
+
+    dump = json.loads(str(database))
+
+    assert dump["name"] == "input"
+    assert sorted(ip["address"] for ip in dump["ip_addresses"]) == ["10.0.0.1", "2001:db8::1"]
+    assert [prefix["prefix"] for prefix in dump["prefixes"]] == ["10.0.0.0/24"]
+    assert [vlan["vid"] for vlan in dump["vlans"]] == [100]
+    assert [vrf["rd"] for vrf in dump["vrfs"]] == ["65000:1"]
+
+
+def test_empty_database_str_is_valid_json():
+    # pylint: disable=missing-function-docstring
+    dump = json.loads(str(Database("input")))
+    assert dump["prefixes"] == [] and dump["vlans"] == []
+
+
+#
+# Known bugs
+#
+
+
+@pytest.mark.xfail(reason="review #2: a VRF without an RD gets the RD 'None'", strict=True)
+def test_vrf_without_rd():
+    # pylint: disable=missing-function-docstring
+    assert VRF(1, None, name="no-rd").rd is None
+
+
+@pytest.mark.xfail(reason="review #2: VRFs without an RD are merged into one NetBox VRF",
+                   raises=AssertionError, strict=True)
+def test_vrfs_without_rd_stay_separate(netbox, fake_netbox):
+    # pylint: disable=missing-function-docstring
+    netbox.database_write(Database("input", vrfs={
+        1: VRF(1, None, name="red"),
+        2: VRF(2, None, name="blue"),
+    }))
+
+    vrfs = fake_netbox.all("vrfs")
+    assert sorted(vrf["name"] for vrf in vrfs) == ["blue", "red"]
+    assert all(vrf["rd"] is None for vrf in vrfs)

@@ -1,0 +1,359 @@
+#
+# IPAM database migration script
+# tests/backend/test_netbox.py - tests for the NetBox backend
+#
+# Copyright (c) 2026 Nick Hilliard
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+#
+
+
+'''
+Tests for the NetBox backend, against the fake NetBox server in conftest.
+
+The write tests go through database_write and the *_write methods, not
+obj_write, so that they don't depend on how existing objects are matched.
+'''
+
+
+# pylint: disable=missing-function-docstring
+
+
+import json
+import logging
+
+import pytest
+
+from ipam_migrator.backend.netbox import NetBox
+from ipam_migrator.db.database import Database
+from ipam_migrator.db.ip_address import IPAddress
+from ipam_migrator.db.prefix import Prefix
+from ipam_migrator.db.vlan import VLAN
+from ipam_migrator.db.vrf import VRF
+from ipam_migrator.exception import APIGetError
+from ipam_migrator.exception import APIReadError
+from ipam_migrator.exception import APIWriteError
+from ipam_migrator.exception import AuthMethodUnsupportedError
+
+
+def by_key(objects, key):
+    '''
+    Index fake NetBox objects by one of their fields.
+    '''
+
+    return {obj[key]: obj for obj in objects}
+
+
+def related_id(obj, key):
+    '''
+    ID of a nested related object, or None.
+    '''
+
+    return obj[key]["id"] if obj[key] else None
+
+
+#
+# HTTP status handling
+#
+
+
+@pytest.mark.parametrize("method, token", [("key", "k3y"), ("token", "t0ken")])
+def test_sends_token_authorization_header(logger, http, method, token):
+    backend = NetBox(logger, "output", "https://netbox.test/api", method, [token], True)
+    http.respond_with(200, {"results": []})
+
+    backend.api_read("ipam", "vlans")
+
+    _, _, kwargs = http.calls[0]
+
+    class Request:  # pylint: disable=too-few-public-methods,missing-class-docstring
+        headers = {}
+    assert kwargs["auth"](Request()).headers["Authorization"] == "Token {}".format(token)
+
+
+def test_unsupported_auth_method(logger):
+    with pytest.raises(AuthMethodUnsupportedError, match="'key' or 'token'"):
+        NetBox(logger, "output", "https://netbox.test/api", "login", ["u", "p"], True)
+
+
+def test_ssl_verify_setting_is_passed_on(logger, http):
+    backend = NetBox(logger, "output", "https://netbox.test/api", "key", ["k"], False)
+    http.respond_with(200, {"results": []})
+    http.respond_with(201, {"id": 1})
+
+    backend.api_read("ipam", "vlans")
+    backend.api_post("ipam", "vlans", data={})
+
+    assert [call[2]["verify"] for call in http.calls] == [False, False]
+
+
+def test_api_get_returns_results(netbox, http):
+    http.respond_with(200, {"count": 1, "next": None, "results": [{"id": 1}]})
+    assert netbox.api_read("ipam", "vlans") == [{"id": 1}]
+
+
+@pytest.mark.parametrize("status, body, error, message", [
+    (400, {"vid": ["Ensure this value is less than or equal to 4094."]},
+     APIGetError, "vid: .*4094"),
+    (500, {"detail": "Server Error"}, APIGetError, "unhandled error code"),
+    (503, None, APIReadError, "empty response"),
+])
+def test_api_get_errors(netbox, http, status, body, error, message):
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
+    http.respond_with(status, body)
+
+    with pytest.raises(error, match=message):
+        netbox.api_read("ipam", "vlans")
+
+
+def test_api_post_sends_json(netbox, http):
+    http.respond_with(201, {"id": 5, "vid": 100})
+
+    assert netbox.api_post("ipam", "vlans", data={"vid": 100}) == {"id": 5, "vid": 100}
+
+    method, url, kwargs = http.calls[0]
+    assert (method, url) == ("POST", "https://netbox.test/api/ipam/vlans/")
+    assert json.loads(kwargs["data"]) == {"vid": 100}
+    assert kwargs["headers"]["Content-Type"] == "application/json"
+
+
+def test_api_put_accepts_200(netbox, http):
+    http.respond_with(200, {"id": 5})
+
+    assert netbox.api_put("ipam", "vlans", 5, data={"vid": 100}) == {"id": 5}
+    assert http.calls[0][:2] == ("PUT", "https://netbox.test/api/ipam/vlans/5/")
+
+
+def test_api_post_answered_with_200_is_an_error(netbox, http):
+    '''
+    A 200 to a POST usually means a redirect turned it into a GET.
+    '''
+
+    http.respond_with(200, {"results": []})
+
+    with pytest.raises(APIWriteError, match="redirected from HTTP to HTTPS"):
+        netbox.api_post("ipam", "vlans", data={})
+
+
+@pytest.mark.parametrize("status, body, message", [
+    (400, {"prefix": ["This field is required."]}, "prefix: .*required"),
+    (405, {"detail": "Method \"PUT\" not allowed."}, "method not allowed"),
+    (500, {"detail": "Server Error"}, "unhandled error code"),
+])
+def test_api_write_errors(netbox, http, status, body, message):
+    http.respond_with(status, body)
+
+    with pytest.raises(APIWriteError, match=message):
+        netbox.api_put("ipam", "prefixes", 1, data={})
+
+
+def test_api_write_empty_response(netbox, http):
+    http.respond_with(502, None)
+
+    with pytest.raises(APIReadError, match="empty response"):
+        netbox.api_post("ipam", "prefixes", data={})
+
+
+def test_api_write_rejects_other_methods(netbox, http):
+    with pytest.raises(APIWriteError, match="'PATCH' unsupported"):
+        netbox.api_write("PATCH", "ipam", "prefixes", data={})
+    assert not http.calls
+
+
+#
+# Update vs create
+#
+
+
+def sample_database():
+    return Database(
+        "input",
+        vrfs={1: VRF(1, "65000:1", name="red")},
+        vlans={1: VLAN(1, 100, name="servers")},
+        prefixes={1: Prefix(1, "10.0.0.0/24", vlan_id=1),
+                  2: Prefix(2, "10.1.0.0/24", vrf_id=1),
+                  3: Prefix(3, "2001:db8::/64")},
+        ip_addresses={1: IPAddress(1, "10.0.0.5", hostname="web1"),
+                      2: IPAddress(2, "2001:db8::5")},
+    )
+
+
+def test_creates_objects(netbox, fake_netbox, http):
+    netbox.database_write(sample_database())
+
+    assert [vrf["rd"] for vrf in fake_netbox.all("vrfs")] == ["65000:1"]
+    assert [vlan["vid"] for vlan in fake_netbox.all("vlans")] == [100]
+    assert sorted(by_key(fake_netbox.all("prefixes"), "prefix")) == \
+        ["10.0.0.0/24", "10.1.0.0/24", "2001:db8::/64"]
+    assert len(fake_netbox.all("ip-addresses")) == 2
+    assert not http.methods("PUT")
+
+
+def test_written_fields(netbox, fake_netbox):
+    netbox.database_write(Database(
+        "input",
+        vrfs={1: VRF(1, "65000:1", name="red", description=None)},
+        ip_addresses={1: IPAddress(1, "10.0.0.5", description="web", hostname="web1",
+                                   note="rack 4")},
+    ))
+
+    vrf = fake_netbox.all("vrfs")[0]
+    assert (vrf["name"], vrf["description"]) == ("red", "")
+    ip_address = fake_netbox.all("ip-addresses")[0]
+    assert (ip_address["description"], ip_address["dns_name"], ip_address["comments"],
+            ip_address["status"]) == ("web", "web1", "rack 4", "active")
+
+
+def test_rerun_updates_instead_of_duplicating(netbox, fake_netbox, http):
+    netbox.database_write(sample_database())
+    counts = {kind: len(objs) for kind, objs in fake_netbox.objects.items()}
+    posts = len(http.methods("POST"))
+
+    netbox.database_write(sample_database())
+
+    assert {kind: len(objs) for kind, objs in fake_netbox.objects.items()} == counts
+    assert len(http.methods("POST")) == posts
+    assert len(http.methods("PUT")) == posts
+
+
+def test_existing_object_is_updated(netbox, fake_netbox):
+    existing = fake_netbox.seed("vlans", vid=100, name="old name")
+
+    netbox.database_write(Database("input", vlans={1: VLAN(1, 100, name="new name")}))
+
+    assert fake_netbox.all("vlans") == [dict(existing, name="new name")]
+
+
+@pytest.mark.xfail(reason="review #1: the same prefix in two VRFs is merged into one",
+                   raises=AssertionError, strict=True)
+def test_same_prefix_in_different_vrfs(netbox, fake_netbox):
+    netbox.database_write(Database(
+        "input",
+        vrfs={1: VRF(1, "65000:1"), 2: VRF(2, "65000:2")},
+        prefixes={1: Prefix(1, "10.0.0.0/24"),
+                  2: Prefix(2, "10.0.0.0/24", vrf_id=1),
+                  3: Prefix(3, "10.0.0.0/24", vrf_id=2)},
+    ))
+
+    rds = {vrf["id"]: vrf["rd"] for vrf in fake_netbox.all("vrfs")}
+    prefixes = fake_netbox.all("prefixes")
+    assert sorted(str(rds.get(related_id(p, "vrf"))) for p in prefixes) == \
+        ["65000:1", "65000:2", "None"]
+
+
+@pytest.mark.xfail(reason="review #1: the same IP address in two VRFs is merged into one",
+                   raises=AssertionError, strict=True)
+def test_same_ip_address_in_different_vrfs(netbox, fake_netbox):
+    netbox.database_write(Database(
+        "input",
+        vrfs={1: VRF(1, "65000:1")},
+        ip_addresses={1: IPAddress(1, "10.0.0.5"), 2: IPAddress(2, "10.0.0.5", vrf_id=1)},
+    ))
+
+    assert len(fake_netbox.all("ip-addresses")) == 2
+
+
+@pytest.mark.xfail(reason="review #1: an existing NetBox prefix in another VRF is overwritten",
+                   raises=AssertionError, strict=True)
+def test_existing_prefix_in_other_vrf_is_left_alone(netbox, fake_netbox):
+    other_vrf = fake_netbox.seed("vrfs", name="other", rd="65000:99")
+    existing = fake_netbox.seed("prefixes", prefix="10.0.0.0/24", vrf=other_vrf["id"],
+                                description="keep me")
+
+    netbox.database_write(Database("input", prefixes={1: Prefix(1, "10.0.0.0/24")}))
+
+    assert fake_netbox.objects["prefixes"][existing["id"]] == existing
+    assert len(fake_netbox.all("prefixes")) == 2
+
+
+#
+# Reference remapping
+#
+
+
+def test_references_are_remapped_to_netbox_ids(netbox, fake_netbox):
+    # Existing objects, so that NetBox IDs differ from the input IDs.
+    for i in range(5):
+        fake_netbox.seed("vrfs", name="filler{}".format(i), rd="64512:{}".format(i))
+
+    # Input IDs that the fake NetBox won't hand out.
+    netbox.database_write(Database(
+        "input",
+        vrfs={1007: VRF(1007, "65000:7")},
+        vlans={1003: VLAN(1003, 300)},
+        prefixes={1: Prefix(1, "10.0.0.0/24", vlan_id=1003, vrf_id=1007)},
+        ip_addresses={1: IPAddress(1, "10.0.0.5", vrf_id=1007)},
+    ))
+
+    vrf = by_key(fake_netbox.all("vrfs"), "rd")["65000:7"]
+    vlan = by_key(fake_netbox.all("vlans"), "vid")[300]
+    prefix = fake_netbox.all("prefixes")[0]
+    ip_address = fake_netbox.all("ip-addresses")[0]
+    assert vrf["id"] != 1007 and vlan["id"] != 1003
+    assert (related_id(prefix, "vlan"), related_id(prefix, "vrf")) == (vlan["id"], vrf["id"])
+    assert related_id(ip_address, "vrf") == vrf["id"]
+
+
+def test_missing_references_are_written_as_none(netbox, fake_netbox):
+    netbox.database_write(Database("input", prefixes={1: Prefix(1, "10.0.0.0/24")}))
+
+    prefix = fake_netbox.all("prefixes")[0]
+    assert prefix["vlan"] is None and prefix["vrf"] is None
+
+
+@pytest.mark.xfail(reason="review #5: a prefix referencing a VLAN that wasn't read aborts "
+                          "the migration halfway", raises=KeyError, strict=True)
+def test_unknown_vlan_reference_does_not_abort(netbox, fake_netbox, caplog):
+    with caplog.at_level(logging.WARNING):
+        netbox.database_write(Database(
+            "input",
+            vlans={1: VLAN(1, 100)},
+            prefixes={1: Prefix(1, "10.0.0.0/24", vlan_id=99),
+                      2: Prefix(2, "10.1.0.0/24", vlan_id=1)},
+        ))
+
+    prefixes = by_key(fake_netbox.all("prefixes"), "prefix")
+    assert prefixes["10.0.0.0/24"]["vlan"] is None
+    assert prefixes["10.1.0.0/24"]["vlan"] is not None
+    assert "10.0.0.0/24" in caplog.text
+
+
+#
+# Known NetBox gaps
+#
+
+
+@pytest.mark.xfail(reason="review #6: only the first page of search results is read",
+                   raises=AssertionError, strict=True)
+def test_search_reads_all_pages(netbox, fake_netbox):
+    for i in range(120):
+        fake_netbox.seed("vlans", vid=100, name="vlan100-{}".format(i))
+
+    assert len(netbox.api_search("ipam", "vlans", vid=100)) == 120
+
+
+@pytest.mark.xfail(reason="review #7: reading from NetBox crashes", raises=AttributeError,
+                   strict=True)
+def test_database_read(netbox, fake_netbox):
+    vrf = fake_netbox.seed("vrfs", name="red", rd="65000:1")
+    vlan = fake_netbox.seed("vlans", vid=100, name="servers")
+    fake_netbox.seed("prefixes", prefix="10.0.0.0/24", vrf=vrf["id"], vlan=vlan["id"])
+    fake_netbox.seed("ip-addresses", address="10.0.0.5/24", vrf=vrf["id"])
+
+    database = netbox.database_read()
+
+    assert [str(p.prefix) for p in database.prefixes.values()] == ["10.0.0.0/24"]
+    assert [str(ip.address) for ip in database.ip_addresses.values()] == ["10.0.0.5"]
+    assert [v.vid for v in database.vlans.values()] == [100]
+    assert [v.rd for v in database.vrfs.values()] == ["65000:1"]

@@ -56,6 +56,11 @@ Run the tests (settings are in `pyproject.toml`; tests live in `tests/`):
 
     .venv/bin/pytest
 
+Tests use in-memory fake phpIPAM and NetBox servers (`tests/conftest.py`),
+so they need no network access. Tests for known bugs are marked
+`xfail(strict=True)`: when a fix makes one pass, the run fails until the
+marker is removed in the same change.
+
 Lint (settings are in `pyproject.toml`):
 
     .venv/bin/pylint src/ipam_migrator

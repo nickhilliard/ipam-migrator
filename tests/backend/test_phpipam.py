@@ -1,0 +1,340 @@
+#
+# IPAM database migration script
+# tests/backend/test_phpipam.py - tests for the phpIPAM backend
+#
+# Copyright (c) 2026 Nick Hilliard
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+#
+
+
+'''
+Tests for the phpIPAM backend, against the fake phpIPAM server in conftest.
+'''
+
+
+# pylint: disable=missing-function-docstring
+
+
+import datetime
+import ipaddress
+import logging
+
+import pytest
+
+from ipam_migrator.backend.phpipam import PhpIPAM
+from ipam_migrator.exception import APIReadError
+from ipam_migrator.exception import AuthMethodUnsupportedError
+
+
+#
+# Login and token
+#
+
+
+def test_logs_in_once_and_reuses_token(phpipam, fake_phpipam, http):
+    fake_phpipam.add_section(1)
+
+    phpipam.api_read("sections")
+    phpipam.api_read("sections")
+
+    assert fake_phpipam.logins == 1
+    gets = http.methods("GET")
+    assert [call[2]["headers"]["phpipam-token"] for call in gets] == ["token-1", "token-1"]
+
+
+def test_logs_in_again_after_token_expiry(phpipam, fake_phpipam):
+    fake_phpipam.add_section(1)
+    fake_phpipam.token_lifetime = -datetime.timedelta(minutes=1)
+
+    phpipam.api_read("sections")
+    phpipam.api_read("sections")
+
+    assert fake_phpipam.logins == 2
+
+
+def test_login_uses_http_basic_auth(phpipam, fake_phpipam, http):
+    fake_phpipam.add_section(1)
+    phpipam.api_read("sections")
+
+    method, url, kwargs = http.calls[0]
+    assert (method, url) == ("POST", "https://phpipam.test/api/app/user/")
+    assert (kwargs["auth"].username, kwargs["auth"].password) == ("apiuser", "s3cret")
+
+
+def test_ssl_verify_setting_is_passed_on(logger, fake_phpipam, http):
+    fake_phpipam.add_section(1)
+    backend = PhpIPAM(logger, "input", "https://phpipam.test/api/app", "login",
+                      ["apiuser", "s3cret"], False)
+
+    backend.api_read("sections")
+
+    assert [call[2]["verify"] for call in http.calls] == [False, False]
+
+
+def test_wrong_password_fails(logger, fake_phpipam):
+    # pylint: disable=unused-argument
+    backend = PhpIPAM(logger, "input", "https://phpipam.test/api/app", "login",
+                      ["apiuser", "wrong"], True)
+
+    with pytest.raises(RuntimeError, match="Invalid username or password"):
+        backend.api_read("sections")
+
+
+@pytest.mark.parametrize("text, message", [
+    ("Authentication failed", "authentication failed"),
+    ("", "empty response"),
+])
+def test_unusual_login_responses_fail(phpipam, http, text, message):
+    http.respond_with(500, text=text)
+
+    with pytest.raises(RuntimeError, match=message):
+        phpipam.api_read("sections")
+
+
+@pytest.mark.parametrize("method", ["key", "token"])
+def test_only_login_auth_is_supported(logger, method):
+    with pytest.raises(AuthMethodUnsupportedError, match="'login'"):
+        PhpIPAM(logger, "input", "https://phpipam.test/api/app", method, ["x"], True)
+
+
+@pytest.mark.xfail(reason="review #11: a token the server rejects as expired is not renewed "
+                          "(e.g. when the server's local time is ahead of UTC)",
+                   raises=APIReadError, strict=True)
+def test_rejected_token_is_renewed(phpipam, fake_phpipam):
+    fake_phpipam.add_section(1)
+    phpipam.api_read("sections")
+    fake_phpipam.rejected_tokens.add("token-1")
+
+    assert phpipam.api_read("sections")
+    assert fake_phpipam.logins == 2
+
+
+#
+# Subnet and address read
+#
+
+
+def test_reads_prefixes_from_all_sections(phpipam, fake_phpipam):
+    fake_phpipam.add_section(1)
+    fake_phpipam.add_section(2)
+    fake_phpipam.add_section(3)  # no subnets: "No subnets found"
+    fake_phpipam.add_subnet(10, 1, "10.0.0.0", 24)
+    fake_phpipam.add_subnet(11, 1, "2001:db8::", 64)
+    fake_phpipam.add_subnet(20, 2, "192.0.2.0", 25)
+
+    prefixes = phpipam.prefixes_read_from_sections(phpipam.sections_read())
+
+    assert sorted(str(prefix.prefix) for prefix in prefixes.values()) == \
+        ["10.0.0.0/24", "192.0.2.0/25", "2001:db8::/64"]
+
+
+@pytest.mark.parametrize("subnet, mask", [(None, None), ("10.9.0.0", None), (None, "24")])
+def test_subnets_without_network_are_skipped(phpipam, fake_phpipam, caplog, subnet, mask):
+    fake_phpipam.add_section(1)
+    fake_phpipam.add_subnet(10, 1, "10.0.0.0", 24)
+    fake_phpipam.add_subnet(11, 1, subnet, mask, description="a folder")
+
+    with caplog.at_level(logging.WARNING):
+        prefixes = phpipam.prefixes_read_from_sections(phpipam.sections_read())
+
+    assert [str(prefix.prefix) for prefix in prefixes.values()] == ["10.0.0.0/24"]
+    assert "a folder" in caplog.text
+
+
+def test_reads_addresses_from_all_prefixes(phpipam, fake_phpipam):
+    fake_phpipam.add_section(1)
+    fake_phpipam.add_subnet(10, 1, "10.0.0.0", 24)
+    fake_phpipam.add_subnet(11, 1, "10.1.0.0", 24)  # no addresses: "No addresses found"
+    fake_phpipam.add_subnet(12, 1, "2001:db8::", 64)
+    fake_phpipam.add_address(100, 10, "10.0.0.1")
+    fake_phpipam.add_address(101, 10, "10.0.0.2")
+    fake_phpipam.add_address(120, 12, "2001:db8::1")
+
+    database = phpipam.database_read(read_vlans=False, read_vrfs=False)
+
+    assert sorted(str(ip.address) for ip in database.ip_addresses.values()) == \
+        ["10.0.0.1", "10.0.0.2", "2001:db8::1"]
+
+
+@pytest.mark.parametrize("path", ["sections/1/subnets", "subnets/10/addresses"])
+def test_other_read_errors_are_raised(phpipam, fake_phpipam, path):
+    fake_phpipam.add_section(1)
+    fake_phpipam.add_subnet(10, 1, "10.0.0.0", 24)
+    fake_phpipam.errors[path] = (500, "database is on fire")
+
+    with pytest.raises(APIReadError, match="database is on fire"):
+        phpipam.database_read(read_vlans=False, read_vrfs=False)
+
+
+def test_empty_response_is_an_error(phpipam, fake_phpipam, http):
+    fake_phpipam.add_section(1)
+    phpipam.api_authenticate()
+    http.respond_with(502, text="")
+
+    with pytest.raises(APIReadError, match="empty response"):
+        phpipam.api_read("sections")
+
+
+def test_database_read_can_skip_object_types(phpipam, fake_phpipam, http):
+    fake_phpipam.add_vlan(1, 100)
+
+    database = phpipam.database_read(read_ip_addresses=False, read_prefixes=False,
+                                     read_vrfs=False)
+
+    assert [vlan.vid for vlan in database.vlans.values()] == [100]
+    assert database.prefixes == {} and database.vrfs == {}
+    assert not any("sections" in url or "vrfs" in url for _, url, _ in http.calls)
+
+
+#
+# VLAN and VRF read paths
+#
+
+
+def test_vlans_bulk_get(phpipam, fake_phpipam, http):
+    fake_phpipam.add_vlan(1, 100, name="servers")
+    fake_phpipam.add_vlan(2, 200, name="clients")
+
+    vlans = phpipam.vlans_read()
+
+    assert sorted((vlan.vid, vlan.name) for vlan in vlans.values()) == \
+        [(100, "servers"), (200, "clients")]
+    assert len(http.methods("GET")) == 1
+
+
+def test_vlans_iterative_fallback(phpipam, fake_phpipam, http):
+    '''
+    phpIPAM before 1.3 can't list VLANs, so each VLAN ID is read in turn.
+    '''
+
+    fake_phpipam.bulk_get = False
+    fake_phpipam.add_vlan(1, 100)
+    fake_phpipam.add_vlan(4094, 300)
+
+    vlans = phpipam.vlans_read()
+
+    assert sorted(vlan.vid for vlan in vlans.values()) == [100, 300]
+    assert len(http.methods("GET")) == 4094
+
+
+def test_vrfs_bulk_get(phpipam, fake_phpipam):
+    fake_phpipam.add_vrf(1, "65000:1", name="red")
+    fake_phpipam.add_vrf(2, "65000:2", name="blue")
+
+    vrfs = phpipam.vrfs_read()
+
+    assert sorted((vrf.rd, vrf.name) for vrf in vrfs.values()) == \
+        [("65000:1", "red"), ("65000:2", "blue")]
+
+
+def test_vrfs_iterative_fallback(phpipam, fake_phpipam):
+    fake_phpipam.bulk_get = False
+    fake_phpipam.add_vrf(3, "65000:3")
+
+    vrfs = phpipam.vrfs_read()
+
+    assert [vrf.rd for vrf in vrfs.values()] == ["65000:3"]
+
+
+def test_iterative_fallback_raises_other_errors(phpipam, fake_phpipam):
+    fake_phpipam.bulk_get = False
+    fake_phpipam.errors["vlans/7"] = (500, "boom")
+
+    with pytest.raises(APIReadError, match="boom"):
+        phpipam.vlans_read()
+
+
+#
+# Field mappers
+#
+
+
+def test_section_get():
+    section = PhpIPAM.section_get({
+        "id": "3", "name": "Customers", "description": "all customers",
+        "masterSection": "1", "permissions": "{\"2\":\"2\"}", "strictMode": "1",
+        "subnetOrdering": "subnet,asc", "order": "4", "DNS": None,
+    })
+
+    assert section.as_dict() == {
+        "id": 3, "name": "Customers", "description": "all customers",
+        "master_section": 1, "permissions": "{\"2\":\"2\"}", "strict_mode": True,
+        "subnet_ordering": "subnet,asc", "order": 4, "dns": None,
+    }
+
+
+@pytest.mark.xfail(reason="strictMode '0' is read as True (bool of a non-empty string)",
+                   strict=True)
+def test_section_get_strict_mode_off():
+    section = PhpIPAM.section_get({
+        "id": "3", "name": "s", "description": None, "masterSection": "0",
+        "permissions": None, "strictMode": "0", "subnetOrdering": None,
+        "order": None, "DNS": None,
+    })
+
+    assert section.strict_mode is False
+
+
+def test_prefix_get():
+    prefix = PhpIPAM.prefix_get({
+        "id": "10", "subnet": "10.0.0.0", "mask": "24", "description": "lan",
+        "vlanId": "5", "vrfId": "2",
+    })
+
+    assert prefix.id_get() == 10
+    assert prefix.prefix == ipaddress.ip_network("10.0.0.0/24")
+    assert (prefix.description, prefix.vlan_id, prefix.vrf_id) == ("lan", 5, 2)
+
+
+@pytest.mark.parametrize("none_value", ["0", None])
+def test_prefix_get_without_vlan_or_vrf(none_value):
+    '''
+    phpIPAM uses "0" or null for "no VLAN" / "no VRF".
+    '''
+
+    prefix = PhpIPAM.prefix_get({
+        "id": "10", "subnet": "10.0.0.0", "mask": "24", "description": None,
+        "vlanId": none_value, "vrfId": none_value,
+    })
+
+    assert not prefix.vlan_id
+    assert not prefix.vrf_id
+
+
+def test_ip_address_get():
+    ip_address = PhpIPAM.ip_address_get({
+        "id": "100", "ip": "2001:db8::10", "description": "web",
+        "hostname": "web1.example.com", "note": "rack 4",
+    })
+
+    assert ip_address.id_get() == 100
+    assert ip_address.address == ipaddress.ip_address("2001:db8::10")
+    assert (ip_address.description, ip_address.hostname, ip_address.note) == \
+        ("web", "web1.example.com", "rack 4")
+
+
+def test_vlan_get():
+    vlan = PhpIPAM.vlan_get({
+        "id": "7", "number": "300", "name": "voice", "description": "phones", "domainId": "1",
+    })
+
+    assert (vlan.id_get(), vlan.vid, vlan.name, vlan.description) == \
+        (7, 300, "voice", "phones")
+
+
+def test_vrf_get():
+    vrf = PhpIPAM.vrf_get({"id": "2", "rd": "65000:2", "name": "red", "description": "d"})
+
+    assert (vrf.id_get(), vrf.rd, vrf.name, vrf.description) == (2, "65000:2", "red", "d")

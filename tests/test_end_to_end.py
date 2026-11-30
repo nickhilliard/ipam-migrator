@@ -1,0 +1,184 @@
+#
+# IPAM database migration script
+# tests/test_end_to_end.py - phpIPAM to NetBox migration tests
+#
+# Copyright (c) 2026 Nick Hilliard
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+#
+
+
+'''
+End-to-end tests: run the command line tool from the fake phpIPAM
+server to the fake NetBox server in conftest.
+'''
+
+
+# pylint: disable=missing-function-docstring,redefined-outer-name
+
+
+import logging
+import sys
+
+import pytest
+
+from ipam_migrator import ipam_migrator
+
+
+@pytest.fixture(autouse=True)
+def reset_main_logger():
+    '''
+    main() adds handlers to the "ipam-migrator" logger and only removes
+    them when it gets to the end.
+    '''
+
+    main_logger = logging.getLogger("ipam-migrator")
+    handlers = list(main_logger.handlers)
+    yield
+    for handler in main_logger.handlers[:]:
+        if handler not in handlers:
+            main_logger.removeHandler(handler)
+            handler.close()
+
+
+@pytest.fixture
+def migrate(monkeypatch, connection_strings, caplog):
+    '''
+    Run a phpIPAM to NetBox migration, and check that it logged no errors.
+    '''
+
+    def run():
+        monkeypatch.setattr(sys, "argv", [
+            "ipam-migrator", connection_strings["input"], connection_strings["output"],
+        ])
+        with caplog.at_level(logging.INFO):
+            ipam_migrator.main()
+        errors = [rec for rec in caplog.records if rec.levelno >= logging.ERROR]
+        assert not errors, "migration logged errors:\n{}".format(caplog.text)
+
+    return run
+
+
+@pytest.fixture
+def phpipam_data(fake_phpipam):
+    '''
+    A small phpIPAM install: one section, global and VRF subnets, IPv4
+    and IPv6, a VLAN, and IP addresses.
+    '''
+
+    fake_phpipam.add_vrf(1, "65000:1", name="customer")
+    fake_phpipam.add_vlan(1, 100, name="servers")
+    fake_phpipam.add_section(1, name="Main")
+    fake_phpipam.add_subnet(10, 1, "10.0.0.0", 24, vlan_id=1, description="server lan")
+    fake_phpipam.add_subnet(11, 1, "10.1.0.0", 24, vrf_id=1, description="customer lan")
+    fake_phpipam.add_subnet(12, 1, "2001:db8::", 64)
+    fake_phpipam.add_address(100, 10, "10.0.0.5", hostname="web1.example.com")
+    fake_phpipam.add_address(101, 10, "10.0.0.6")
+    fake_phpipam.add_address(120, 12, "2001:db8::5")
+    return fake_phpipam
+
+
+def netbox_writes(http):
+    '''
+    POST and PUT requests sent to NetBox.
+    '''
+
+    return [call for call in http.calls
+            if call[0] in ("POST", "PUT") and call[1].startswith("https://netbox.test/")]
+
+
+def related_id(obj, key):
+    # pylint: disable=missing-function-docstring
+    return obj[key]["id"] if obj[key] else None
+
+
+def test_migration(migrate, phpipam_data, fake_netbox):
+    # pylint: disable=unused-argument
+    migrate()
+
+    vrf, = fake_netbox.all("vrfs")
+    vlan, = fake_netbox.all("vlans")
+    assert (vrf["rd"], vrf["name"]) == ("65000:1", "customer")
+    assert (vlan["vid"], vlan["name"]) == (100, "servers")
+
+    prefixes = {p["prefix"]: p for p in fake_netbox.all("prefixes")}
+    assert sorted(prefixes) == ["10.0.0.0/24", "10.1.0.0/24", "2001:db8::/64"]
+    assert related_id(prefixes["10.0.0.0/24"], "vlan") == vlan["id"]
+    assert prefixes["10.0.0.0/24"]["description"] == "server lan"
+    assert related_id(prefixes["10.1.0.0/24"], "vrf") == vrf["id"]
+    assert related_id(prefixes["2001:db8::/64"], "vrf") is None
+
+    ip_addresses = {ip["address"].split("/")[0]: ip for ip in fake_netbox.all("ip-addresses")}
+    assert sorted(ip_addresses) == ["10.0.0.5", "10.0.0.6", "2001:db8::5"]
+    assert ip_addresses["10.0.0.5"]["dns_name"] == "web1.example.com"
+
+
+def test_migration_rerun_creates_no_duplicates(migrate, phpipam_data, fake_netbox, http):
+    # pylint: disable=unused-argument
+    migrate()
+    first = {kind: [dict(obj) for obj in fake_netbox.all(kind)] for kind in fake_netbox.objects}
+    writes = netbox_writes(http)
+    assert {method for method, _, _ in writes} == {"POST"}
+
+    migrate()
+
+    assert {kind: fake_netbox.all(kind) for kind in fake_netbox.objects} == first
+    rerun_writes = netbox_writes(http)[len(writes):]
+    assert {method for method, _, _ in rerun_writes} == {"PUT"}
+    assert len(rerun_writes) == len(writes)
+
+
+def test_migration_without_subnets(migrate, fake_phpipam, fake_netbox):
+    '''
+    Sections without subnets ("No subnets found") are not an error.
+    '''
+
+    fake_phpipam.add_vrf(1, "65000:1")
+    fake_phpipam.add_vlan(1, 100)
+    fake_phpipam.add_section(1)
+    fake_phpipam.add_section(2)
+
+    migrate()
+
+    assert len(fake_netbox.all("vrfs")) == 1 and len(fake_netbox.all("vlans")) == 1
+    assert not fake_netbox.all("prefixes") and not fake_netbox.all("ip-addresses")
+
+
+@pytest.mark.xfail(reason="review #3: IP addresses lose their mask and are written as /32",
+                   raises=AssertionError, strict=True)
+def test_ip_addresses_keep_their_mask(migrate, phpipam_data, fake_netbox):
+    # pylint: disable=unused-argument
+    migrate()
+
+    assert sorted(ip["address"] for ip in fake_netbox.all("ip-addresses")) == \
+        ["10.0.0.5/24", "10.0.0.6/24", "2001:db8::5/64"]
+
+
+@pytest.mark.xfail(reason="review #1: the same VLAN number in different L2 domains is "
+                          "merged into one VLAN", raises=AssertionError, strict=True)
+def test_same_vid_in_different_l2_domains(migrate, fake_phpipam, fake_netbox):
+    fake_phpipam.add_l2domain(1, "default")
+    fake_phpipam.add_l2domain(2, "Site B")
+    fake_phpipam.add_vlan(1, 200, name="site-a-users", domain_id=1)
+    fake_phpipam.add_vlan(2, 200, name="site-b-users", domain_id=2)
+    fake_phpipam.add_vrf(1, "65000:1")
+    fake_phpipam.add_section(1)
+    fake_phpipam.add_subnet(10, 1, "10.2.0.0", 24, vlan_id=2)
+
+    migrate()
+
+    vlans = {vlan["name"]: vlan for vlan in fake_netbox.all("vlans")}
+    assert sorted(vlans) == ["site-a-users", "site-b-users"]
+    prefix, = fake_netbox.all("prefixes")
+    assert related_id(prefix, "vlan") == vlans["site-b-users"]["id"]
