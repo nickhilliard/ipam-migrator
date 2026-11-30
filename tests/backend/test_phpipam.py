@@ -390,3 +390,35 @@ def test_ip_address_get_with_prefix_length():
     }, 24)
 
     assert ip_address.with_prefix_length() == "10.0.0.5/24"
+
+
+@pytest.mark.parametrize("vrf_id", ["0", None])
+def test_addresses_outside_a_vrf_have_no_vrf(phpipam, fake_phpipam, vrf_id):
+    fake_phpipam.add_section(1)
+    fake_phpipam.add_subnet(10, 1, "10.0.0.0", 24, vrf_id=vrf_id)
+    fake_phpipam.add_address(100, 10, "10.0.0.5")
+
+    database = phpipam.database_read(read_vlans=False, read_vrfs=False)
+
+    assert [ip.vrf_id for ip in database.ip_addresses.values()] == [None]
+
+
+def test_addresses_take_the_vrf_of_their_subnet(phpipam, fake_phpipam):
+    fake_phpipam.add_section(1)
+    fake_phpipam.add_subnet(10, 1, "10.0.0.0", 24)
+    fake_phpipam.add_subnet(11, 1, "10.0.0.0", 24, vrf_id=3)
+    fake_phpipam.add_address(100, 10, "10.0.0.5")
+    fake_phpipam.add_address(110, 11, "10.0.0.5")
+
+    database = phpipam.database_read(read_vlans=False, read_vrfs=False)
+
+    assert {ip.id_get(): ip.vrf_id for ip in database.ip_addresses.values()} == \
+        {100: None, 110: 3}
+
+
+def test_ip_address_get_with_vrf():
+    ip_address = PhpIPAM.ip_address_get({
+        "id": "100", "ip": "10.0.0.5", "description": None, "hostname": None, "note": None,
+    }, prefix_length=24, vrf_id=3)
+
+    assert ip_address.vrf_id == 3

@@ -402,8 +402,12 @@ class PhpIPAM(BaseBackend):
             try:
                 for data in self.api_read("subnets", prefix_id, "addresses"):
                     i = data["id"]
-                    # An address takes the prefix length of its subnet.
-                    ip_addresses[i] = self.ip_address_get(data, prefix.prefix.prefixlen)
+                    # An address takes the prefix length and VRF of its subnet.
+                    ip_addresses[i] = self.ip_address_get(
+                        data,
+                        prefix_length=prefix.prefix.prefixlen,
+                        vrf_id=prefix.vrf_id if prefix.vrf_id else None,
+                    )
                     self.logger.debug("found {}".format(ip_addresses[i]))
 
             except APIReadError as err:
@@ -695,12 +699,13 @@ class PhpIPAM(BaseBackend):
 
 
     @staticmethod
-    def ip_address_get(data, prefix_length=None):
+    def ip_address_get(data, prefix_length=None, vrf_id=None):
         '''
         Get an IPAddress object from the given data dictionary.
 
-        phpIPAM doesn't store a prefix length with an address: pass the
-        prefix length of the address's subnet as prefix_length.
+        phpIPAM doesn't store a prefix length or VRF with an address:
+        pass the prefix length and VRF ID of the address's subnet as
+        prefix_length and vrf_id.
         '''
 
         return IPAddress(
@@ -710,6 +715,7 @@ class PhpIPAM(BaseBackend):
             hostname=data["hostname"],
             note=data["note"],
             prefix_length=prefix_length,
+            vrf_id=vrf_id,
             # Unused:
             # subnetId - Id of subnet address belongs to
             # is_gateway - Defines if address is presented as gateway

@@ -139,6 +139,29 @@ def test_migration_rerun_creates_no_duplicates(migrate, phpipam_data, fake_netbo
     assert len(rerun_writes) == len(writes)
 
 
+def test_ip_addresses_are_in_the_vrf_of_their_subnet(migrate, fake_phpipam, fake_netbox):
+    '''
+    The same address in a global subnet and a VRF subnet becomes two
+    NetBox addresses, each in the VRF of its subnet, also on a re-run.
+    '''
+
+    fake_phpipam.add_vrf(1, "65000:1", name="customer")
+    fake_phpipam.add_vlan(1, 100)
+    fake_phpipam.add_section(1)
+    fake_phpipam.add_subnet(10, 1, "10.0.0.0", 24)
+    fake_phpipam.add_subnet(11, 1, "10.0.0.0", 24, vrf_id=1)
+    fake_phpipam.add_address(100, 10, "10.0.0.5", hostname="global.example.com")
+    fake_phpipam.add_address(110, 11, "10.0.0.5", hostname="customer.example.com")
+
+    migrate()
+    migrate()
+
+    vrf, = fake_netbox.all("vrfs")
+    vrfs_by_name = {ip["dns_name"]: related_id(ip, "vrf")
+                    for ip in fake_netbox.all("ip-addresses")}
+    assert vrfs_by_name == {"global.example.com": None, "customer.example.com": vrf["id"]}
+
+
 def test_migration_without_subnets(migrate, fake_phpipam, fake_netbox):
     '''
     Sections without subnets ("No subnets found") are not an error.

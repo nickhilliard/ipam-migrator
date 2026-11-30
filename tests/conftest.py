@@ -253,7 +253,9 @@ class FakePhpIPAM:
         obj = {
             "id": str(subnet_id), "sectionId": str(section_id),
             "subnet": subnet, "mask": None if mask is None else str(mask),
-            "description": description, "vlanId": str(vlan_id), "vrfId": str(vrf_id),
+            "description": description,
+            "vlanId": None if vlan_id is None else str(vlan_id),
+            "vrfId": None if vrf_id is None else str(vrf_id),
             "isFolder": "0",
         }
         self._append("sections/{}/subnets".format(section_id), obj)
