@@ -23,7 +23,9 @@ Main routine.
 '''
 
 
+
 import argparse
+import dataclasses
 import logging
 import os
 import stat
@@ -31,87 +33,90 @@ import stat
 from ipam_migrator.backend.netbox import NetBox
 from ipam_migrator.backend.phpipam import PhpIPAM
 
-from ipam_migrator.exception import AuthDataNotFoundError
+
+# Backend types: the backend class, and the authentication method it is
+# given: "login" (user name and password) or "token" (API token).
+BACKENDS = {
+    "phpipam": (PhpIPAM, "login"),
+    "netbox": (NetBox, "token"),
+}
+
+ENDPOINT_NAMES = ("input", "output")
+
+# Backend types that can be used for each endpoint: writing to phpIPAM
+# isn't implemented.
+ENDPOINT_TYPES = {
+    "input": ("netbox", "phpipam"),
+    "output": ("netbox",),
+}
+
+# Environment variable holding the secret (password or API token) for an
+# endpoint, if it isn't given with --<name>-secret.
+SECRET_ENV = "IPAM_MIGRATOR_{}_SECRET"
+
+# Options removed with the old "ENDPOINT,TYPE,AUTH-METHOD,..." arguments,
+# and the options that replace them.
+LEGACY_OPTIONS = {
+    "-iasv": "--input-verify-tls",
+    "--input-api-ssl-verify": "--input-verify-tls",
+    "-naisv": "--no-input-verify-tls",
+    "--no-input-api-ssl-verify": "--no-input-verify-tls",
+    "-oasv": "--output-verify-tls",
+    "--output-api-ssl-verify": "--output-verify-tls",
+    "-noasv": "--no-output-verify-tls",
+    "--no-output-api-ssl-verify": "--no-output-verify-tls",
+}
 
 
-def main():
+@dataclasses.dataclass
+class Endpoint:
     '''
-    Main routine. Returns the exit status: 0 on success, 1 if the
-    migration (or the input-only read) failed.
+    The configuration of an input or output API endpoint.
     '''
 
-    # pylint: disable=too-many-locals
-    # pylint: disable=too-many-statements
+    # pylint: disable=too-many-instance-attributes
 
-    argparser = argparse.ArgumentParser(
-        prog="ipam-migrator",
-        description="Transfer IPAM information between two (possibly differing) systems",
-    )
+    name: str
+    api_type: str
+    url: str
+    user: str
+    secret: str = dataclasses.field(repr=False)
+    secret_source: str
+    verify_tls: bool
 
-    argparser.add_argument(
-        "input_api_data",
-        metavar="INPUT-API-ENDPOINT,TYPE,AUTH-METHOD,KEY|TOKEN|(USER,PASSWORD)",
-        type=str,
-        help="input database API endpoint, type, authentication method and required information",
-    )
+    def auth_method(self):
+        '''
+        The authentication method of the endpoint's backend type.
+        '''
 
-    argparser.add_argument(
-        "output_api_data",
-        metavar="OUTPUT-API-ENDPOINT,TYPE,AUTH-METHOD,KEY|TOKEN|(USER,PASSWORD)",
-        type=str,
-        nargs="?",
-        default=None,
-        help="output database API endpoint, type, authentication method and required information",
-    )
+        return BACKENDS[self.api_type][1]
 
-    argparser.add_argument(
-        "-l", "--log",
-        metavar="FILE",
-        type=str,
-        default=None,
-        help="log output to FILE",
-    )
+    def auth_data(self):
+        '''
+        The authentication data for the endpoint's backend: user name and
+        password, or API token.
+        '''
 
-    argparser.add_argument(
-        "-ll", "--log-level",
-        metavar="LEVEL",
-        type=str,
-        default="INFO",
-        help="use LEVEL as the logging level parameter",
-    )
+        if self.auth_method() == "login":
+            return [self.user, self.secret]
+        return [self.secret]
 
-    arg_input_ssl_verify = argparser.add_mutually_exclusive_group(required=False)
-    arg_input_ssl_verify.add_argument(
-        "-iasv", "--input-api-ssl-verify",
-        action="store_true",
-        help="verify the input API endpoint SSL certificate (default)",
-    )
-    arg_input_ssl_verify.add_argument(
-        "-naisv", "--no-input-api-ssl-verify",
-        action="store_false",
-        help="do NOT verify the input API endpoint SSL certificate",
-    )
 
-    arg_output_ssl_verify = argparser.add_mutually_exclusive_group(required=False)
-    arg_output_ssl_verify.add_argument(
-        "-oasv", "--output-api-ssl-verify",
-        action="store_true",
-        help="verify the output API endpoint SSL certificate (default)",
-    )
-    arg_output_ssl_verify.add_argument(
-        "-noasv", "--no-output-api-ssl-verify",
-        action="store_false",
-        help="do NOT verify the output API endpoint SSL certificate",
-    )
+def main(argv=None):
+    '''
+    Main routine. Returns the exit status: 0 on success, 1 if reading or
+    writing failed. Invalid arguments exit with status 2.
+    '''
 
-    args = vars(argparser.parse_args())
+    # pylint: disable=too-many-locals,too-many-statements
+
+    args, endpoints = args_parse(argv)
 
     # Set up the logger.
-    log = args["log"]
-    log_level = args["log_level"]
+    log = args.log
 
     logger = logging.getLogger("ipam-migrator")
-    logger.setLevel(log_level)
+    logger.setLevel(args.log_level)
 
     logger_formatter = logging.Formatter("%(asctime)s %(name)s: [%(levelname)s] %(message)s")
 
@@ -136,69 +141,28 @@ def main():
 
     logger.debug("started logger")
 
+    for endpoint in endpoints.values():
+        endpoint_log(logger, endpoint)
+
     # Start main routine, with exception capture for logging purposes.
     status = 0
     try:
-        input_api_data = api_data_read(logger, args, "input")
-        input_api_endpoint = input_api_data[0]
-        input_api_type = input_api_data[1]
-        input_api_auth_method = input_api_data[2]
-        input_api_auth_data = input_api_data[3]
-        input_api_ssl_verify = input_api_data[4]
-
-        if args["output_api_data"]:
-            use_output = True
-            output_api_data = api_data_read(logger, args, "output")
-            output_api_endpoint = output_api_data[0]
-            output_api_type = output_api_data[1]
-            output_api_auth_method = output_api_data[2]
-            output_api_auth_data = output_api_data[3]
-            output_api_ssl_verify = output_api_data[4]
-        else:
-            use_output = False
-
-        # Configuration verification.
-        api_data_check(
-            logger, "input",
-            input_api_endpoint, input_api_type,
-            input_api_auth_method, input_api_auth_data,
-            input_api_ssl_verify,
-        )
-
-        if use_output:
-            api_data_check(
-                logger, "output",
-                output_api_endpoint, output_api_type,
-                output_api_auth_method, output_api_auth_data,
-                output_api_ssl_verify,
-            )
-
         # Connect to the input API endpoint, and read its database.
-        input_backend = backend_create(
-            logger, "input",
-            input_api_endpoint, input_api_type,
-            input_api_auth_method, input_api_auth_data,
-            input_api_ssl_verify,
-        )
+        input_backend = backend_create(logger, endpoints["input"])
         input_database = input_backend.database_read()
 
-        # If an output database is specified, connect to the output API endpoint,
-        # and write the input database to it.
-        if use_output:
-            output_backend = backend_create(
-                logger, "output",
-                output_api_endpoint, output_api_type,
-                output_api_auth_method, output_api_auth_data,
-                output_api_ssl_verify,
-            )
+        if args.dry_run:
+            # Show what would be migrated, and write nothing.
+            logger.info("Input database:\n%s", input_database)
+            if "output" in endpoints:
+                logger.info("dry run: not writing to %s", endpoints["output"].url)
+
+        else:
+            # Connect to the output API endpoint, and write the input database to it.
+            output_backend = backend_create(logger, endpoints["output"])
             output_backend.database_write(input_database)
 
-        # If not, write the input database to the logger.
-        else:
-            logger.info("Input database:\n%s", input_database)
-
-    # pylint: disable=broad-except
-    except Exception as exc:
+    except Exception as exc: # pylint: disable=broad-exception-caught
         logger.exception(exc)
         status = 1
 
@@ -211,80 +175,223 @@ def main():
     return status
 
 
-def api_data_read(logger, args, name):
+def argparser_create():
     '''
-    Read the API data for the given target name.
-    '''
-
-    # pylint: disable=unused-argument
-
-    api_data_list = args["{}_api_data".format(name)].split(",")
-    api_endpoint = api_data_list[0]
-    api_type = api_data_list[1]
-    api_auth_method = api_data_list[2]
-    api_auth_data = api_data_list[3:]
-    if args["{}_api_ssl_verify".format(name)] is False and \
-       args["no_{}_api_ssl_verify".format(name)] is True:
-        api_ssl_verify = True # Default case
-    else:
-        api_ssl_verify = args["{}_api_ssl_verify".format(name)]
-
-    return (api_endpoint, api_type, api_auth_method, api_auth_data, api_ssl_verify)
-
-
-# pylint: disable=too-many-arguments
-def api_data_check(logger, name,
-                   api_endpoint, api_type,
-                   api_auth_method, api_auth_data,
-                   api_ssl_verify):
-    '''
-    Check the validity of the given API data.
+    Create the command line argument parser.
     '''
 
-    logger.debug("%s backend API data", name)
-    logger.debug("- API endpoint: %s", api_endpoint)
-    logger.debug("- type: %s", api_type)
-    logger.debug("- auth method: %s", api_auth_method)
+    argparser = argparse.ArgumentParser(
+        prog="ipam-migrator",
+        description="Transfer IPAM information between two (possibly differing) systems. "
+                    "Reads the input database, and writes it to the output database.",
+        epilog="The secret (password or API token) for an endpoint can also be set in the "
+               "environment variable {} or {}. --input-secret and --output-secret take "
+               "precedence over these.".format(
+                   SECRET_ENV.format("INPUT"), SECRET_ENV.format("OUTPUT"),
+               ),
+        allow_abbrev=False,
+    )
 
-    if api_auth_method == "key":
-        if not api_auth_data:
-            raise AuthDataNotFoundError(name, api_type, "API key")
-        logger.debug("- API key: <redacted, length %i>", len(api_auth_data[0]))
+    for name in ENDPOINT_NAMES:
+        group = argparser.add_argument_group(
+            "{} endpoint".format(name),
+            "required{}".format(", unless --dry-run is given" if name == "output" else ""),
+        )
+        group.add_argument(
+            "--{}-type".format(name),
+            choices=ENDPOINT_TYPES[name],
+            help="{} backend type".format(name),
+        )
+        group.add_argument(
+            "--{}-url".format(name),
+            metavar="URL",
+            help="{} API endpoint URL".format(name),
+        )
+        group.add_argument(
+            "--{}-user".format(name),
+            metavar="USER",
+            help="{} user name (phpipam only)".format(name),
+        )
+        group.add_argument(
+            "--{}-secret".format(name),
+            metavar="SECRET",
+            help="{} password (phpipam) or API token (netbox); default: ${}".format(
+                name, SECRET_ENV.format(name.upper()),
+            ),
+        )
+        group.add_argument(
+            "--{}-verify-tls".format(name),
+            action=argparse.BooleanOptionalAction,
+            default=True,
+            help="verify the {} endpoint's TLS certificate".format(name),
+        )
 
-    elif api_auth_method == "token":
-        if not api_auth_data:
-            raise AuthDataNotFoundError(name, api_type, "authentication token")
-        logger.debug("- authentication token: <redacted, length %i>", len(api_auth_data[0]))
+    argparser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="read and log the input database, and don't write anything",
+    )
 
-    elif api_auth_method == "login":
-        if not api_auth_data:
-            raise AuthDataNotFoundError(name, api_type, "user name and password")
-        if len(api_auth_data) < 2:
-            raise AuthDataNotFoundError(name, api_type, "password")
-        logger.debug("- username: %s", api_auth_data[0])
-        logger.debug("- password: <redacted, length %i>", len(api_auth_data[1]))
+    argparser.add_argument(
+        "-l", "--log",
+        metavar="FILE",
+        type=str,
+        default=None,
+        help="log output to FILE",
+    )
 
-    logger.debug("- SSL verify: %s", str(api_ssl_verify).lower())
+    argparser.add_argument(
+        "-ll", "--log-level",
+        metavar="LEVEL",
+        type=str.upper,
+        default="INFO",
+        choices=("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"),
+        help="use LEVEL as the logging level (default: INFO)",
+    )
+
+    # The removed positional "ENDPOINT,TYPE,AUTH-METHOD,..." arguments and
+    # SSL verify options, for an error message that names the replacements.
+    argparser.add_argument("legacy_api_data", nargs="*", help=argparse.SUPPRESS)
+    for option in LEGACY_OPTIONS:
+        argparser.add_argument(
+            option,
+            dest="legacy_options",
+            action="append_const",
+            const=option,
+            help=argparse.SUPPRESS,
+        )
+
+    return argparser
 
 
-# pylint: disable=too-many-arguments
-def backend_create(logger, name,
-                   api_endpoint, api_type,
-                   api_auth_method, api_auth_data,
-                   api_ssl_verify):
+def args_parse(argv=None, environ=None):
     '''
-    Read an API backend for the given target name.
+    Parse and check the command line arguments. Returns the parsed
+    arguments, and a dictionary of the configured Endpoints by name
+    ("input", and "output" unless it is a dry run without one).
+
+    Exits with status 2 (from argparse) if they are invalid.
     '''
 
-    if api_type == "phpipam":
-        return PhpIPAM(logger, name,
-                       api_endpoint, api_auth_method,
-                       api_auth_data, api_ssl_verify,
-                      )
-    elif api_type == "netbox":
-        return NetBox(logger, name,
-                      api_endpoint, api_auth_method,
-                      api_auth_data, api_ssl_verify,
-                     )
-    else:
-        raise RuntimeError("unknown {} database backend type '{}'".format(name, api_type))
+    environ = os.environ if environ is None else environ
+
+    argparser = argparser_create()
+    args = argparser.parse_args(argv)
+
+    if args.legacy_api_data:
+        argparser.error(legacy_api_data_message(args.legacy_api_data))
+    if args.legacy_options:
+        argparser.error("; ".join(
+            "{} was replaced by {}".format(option, LEGACY_OPTIONS[option])
+            for option in args.legacy_options
+        ))
+
+    endpoints = {"input": endpoint_get(argparser, args, "input", environ)}
+
+    output_given = any(
+        getattr(args, "output_{}".format(option)) is not None
+        for option in ("type", "url", "user", "secret")
+    )
+    if output_given or not args.dry_run:
+        if not output_given:
+            argparser.error(
+                "the output endpoint (--output-type, --output-url, ...) is required, "
+                "unless --dry-run is given",
+            )
+        endpoints["output"] = endpoint_get(argparser, args, "output", environ)
+
+    return (args, endpoints)
+
+
+def endpoint_get(argparser, args, name, environ):
+    '''
+    Check the arguments for the given endpoint, and return it as an
+    Endpoint. Exits with status 2 (from argparse) if they are invalid.
+    '''
+
+    def arg(option):
+        return getattr(args, "{}_{}".format(name, option))
+
+    for option in ("type", "url"):
+        if not arg(option):
+            argparser.error("--{}-{} is required".format(name, option))
+
+    api_type = arg("type")
+    auth_method = BACKENDS[api_type][1]
+
+    if auth_method == "login" and not arg("user"):
+        argparser.error("--{}-user is required for {}".format(name, api_type))
+    if auth_method != "login" and arg("user") is not None:
+        argparser.error("--{}-user is not used for {}".format(name, api_type))
+
+    secret_env = SECRET_ENV.format(name.upper())
+    secret = arg("secret") or environ.get(secret_env)
+    secret_source = "--{}-secret".format(name) if arg("secret") else secret_env
+    if not secret:
+        argparser.error("the {name} {what} is required: use --{name}-secret or set {env}".format(
+            name=name, what="password" if auth_method == "login" else "API token",
+            env=secret_env,
+        ))
+
+    return Endpoint(
+        name=name,
+        api_type=api_type,
+        url=arg("url"),
+        user=arg("user"),
+        secret=secret,
+        secret_source=secret_source,
+        verify_tls=arg("verify_tls"),
+    )
+
+
+def legacy_api_data_message(legacy_api_data):
+    '''
+    An error message for the removed "ENDPOINT,TYPE,AUTH-METHOD,..."
+    arguments, with the equivalent options (without the secrets).
+    '''
+
+    options = []
+    for name, data in zip(ENDPOINT_NAMES, legacy_api_data):
+        fields = data.split(",", 4)
+        if len(fields) < 3:
+            options = None
+            break
+        options += ["--{}-type".format(name), fields[1], "--{}-url".format(name), fields[0]]
+        if fields[2] == "login" and len(fields) > 3:
+            options += ["--{}-user".format(name), fields[3]]
+        options += ["--{}-secret".format(name), "SECRET"]
+
+    message = "the ENDPOINT,TYPE,AUTH-METHOD,... arguments were replaced by options"
+    if options is None or len(legacy_api_data) > len(ENDPOINT_NAMES):
+        return message + ", see --help"
+    if len(legacy_api_data) == 1:
+        options.append("--dry-run")
+    return "{}; use: ipam-migrator {}".format(message, " ".join(options))
+
+
+def endpoint_log(logger, endpoint):
+    '''
+    Log the configuration of an endpoint, without its secret.
+    '''
+
+    logger.debug("%s endpoint", endpoint.name)
+    logger.debug("- type: %s", endpoint.api_type)
+    logger.debug("- URL: %s", endpoint.url)
+    if endpoint.user is not None:
+        logger.debug("- user: %s", endpoint.user)
+    logger.debug("- secret: <redacted, length %i, from %s>",
+                 len(endpoint.secret), endpoint.secret_source)
+    logger.debug("- verify TLS: %s", str(endpoint.verify_tls).lower())
+
+
+def backend_create(logger, endpoint):
+    '''
+    Create the API backend for the given Endpoint.
+    '''
+
+    backend_class = BACKENDS[endpoint.api_type][0]
+    return backend_class(
+        logger, endpoint.name,
+        endpoint.url, endpoint.auth_method(),
+        endpoint.auth_data(), endpoint.verify_tls,
+    )

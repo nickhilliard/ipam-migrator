@@ -528,14 +528,15 @@ def netbox(logger, fake_netbox):
 
 
 @pytest.fixture
-def connection_strings(fake_phpipam, fake_netbox):
+def endpoint_args(fake_phpipam, fake_netbox):
     '''
-    Command line connection strings for fake_phpipam (input) and
-    fake_netbox (output).
+    Command line options for fake_phpipam (input) and fake_netbox (output).
     '''
 
     # pylint: disable=unused-argument
     return {
-        "input": "{},phpipam,login,{},{}".format(PHPIPAM_ENDPOINT, PHPIPAM_USER, PHPIPAM_PASS),
-        "output": "{},netbox,key,{}".format(NETBOX_ENDPOINT, NETBOX_TOKEN),
+        "input": ["--input-type", "phpipam", "--input-url", PHPIPAM_ENDPOINT,
+                  "--input-user", PHPIPAM_USER, "--input-secret", PHPIPAM_PASS],
+        "output": ["--output-type", "netbox", "--output-url", NETBOX_ENDPOINT,
+                   "--output-secret", NETBOX_TOKEN],
     }

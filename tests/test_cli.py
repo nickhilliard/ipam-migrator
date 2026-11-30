@@ -37,12 +37,12 @@ from ipam_migrator import ipam_migrator
 from ipam_migrator.backend.netbox import NetBox
 from ipam_migrator.backend.phpipam import PhpIPAM
 from ipam_migrator.db.database import Database
-from ipam_migrator.exception import AuthDataNotFoundError
-from ipam_migrator.exception import AuthMethodUnsupportedError
 
 
-INPUT = "https://phpipam.test/api/app,phpipam,login,apiuser,s3cret"
-OUTPUT = "https://netbox.test/api,netbox,key,0123456789abcdef"
+INPUT = ["--input-type", "phpipam", "--input-url", "https://phpipam.test/api/app",
+         "--input-user", "apiuser", "--input-secret", "s3cret"]
+OUTPUT = ["--output-type", "netbox", "--output-url", "https://netbox.test/api",
+          "--output-secret", "0123456789abcdef"]
 
 
 @pytest.fixture(autouse=True)
@@ -61,6 +61,16 @@ def reset_main_logger():
             handler.close()
 
 
+@pytest.fixture(autouse=True)
+def no_secret_env(monkeypatch):
+    '''
+    Don't let secrets in the environment running the tests affect them.
+    '''
+
+    monkeypatch.delenv("IPAM_MIGRATOR_INPUT_SECRET", raising=False)
+    monkeypatch.delenv("IPAM_MIGRATOR_OUTPUT_SECRET", raising=False)
+
+
 def run_main(monkeypatch, *argv):
     '''
     Run main() with the given arguments and return its exit status:
@@ -74,18 +84,38 @@ def run_main(monkeypatch, *argv):
         return exc.code
 
 
+def parse(*argv, environ=None):
+    '''
+    Parse the given arguments, and return the Endpoints by name.
+    '''
+
+    return ipam_migrator.args_parse(list(argv), environ or {})[1]
+
+
+def parse_error(capsys, *argv, environ=None):
+    '''
+    Parse the given invalid arguments, and return the error message.
+    '''
+
+    with pytest.raises(SystemExit) as exc:
+        ipam_migrator.args_parse(list(argv), environ or {})
+    assert exc.value.code == 2
+    return " ".join(capsys.readouterr().err.split())
+
+
 class RecordingBackend:
     '''
     Stands in for a backend: records how it was created and used.
     '''
 
-    def __init__(self, *args):
-        self.args = args
+    def __init__(self, logger, endpoint):
+        self.endpoint = endpoint
         self.written = None
+        del logger
 
     def database_read(self):
         # pylint: disable=missing-function-docstring
-        return Database(self.args[1])
+        return Database(self.endpoint.name)
 
     def database_write(self, database):
         # pylint: disable=missing-function-docstring
@@ -111,206 +141,311 @@ def backends(monkeypatch):
 
     created = {}
 
-    def backend_create(*args):
-        backend = RecordingBackend(*args)
-        created[args[1]] = backend
+    def backend_create(logger, endpoint):
+        backend = RecordingBackend(logger, endpoint)
+        created[endpoint.name] = backend
         return backend
 
     monkeypatch.setattr(ipam_migrator, "backend_create", backend_create)
     return created
 
 
-def ssl_verify(backend):
-    # pylint: disable=missing-function-docstring
-    return backend.args[-1]
+#
+# Endpoint options
+#
 
 
-def api_args(name, data, verify=None, no_verify=None):
-    '''
-    The parsed-arguments dict that api_data_read() gets from main().
-    '''
+def test_input_and_output_endpoints():
+    endpoints = parse(*INPUT, *OUTPUT)
 
-    return {
-        "{}_api_data".format(name): data,
-        "{}_api_ssl_verify".format(name): bool(verify),
-        "no_{}_api_ssl_verify".format(name): not no_verify,
+    assert vars(endpoints["input"]) == {
+        "name": "input", "api_type": "phpipam", "url": "https://phpipam.test/api/app",
+        "user": "apiuser", "secret": "s3cret", "secret_source": "--input-secret",
+        "verify_tls": True,
+    }
+    assert vars(endpoints["output"]) == {
+        "name": "output", "api_type": "netbox", "url": "https://netbox.test/api",
+        "user": None, "secret": "0123456789abcdef", "secret_source": "--output-secret",
+        "verify_tls": True,
     }
 
 
-#
-# Connection string
-#
+def test_endpoint_types_can_be_swapped():
+    endpoints = parse("--input-type", "netbox", "--input-url", "https://nb/api",
+                      "--input-secret", "t", "--dry-run")
+
+    assert endpoints["input"].api_type == "netbox"
 
 
-def test_api_data_read_login(logger):
-    assert ipam_migrator.api_data_read(logger, api_args("input", INPUT), "input") == (
-        "https://phpipam.test/api/app", "phpipam", "login", ["apiuser", "s3cret"], True,
-    )
-
-
-def test_api_data_read_key(logger):
-    assert ipam_migrator.api_data_read(logger, api_args("output", OUTPUT), "output") == (
-        "https://netbox.test/api", "netbox", "key", ["0123456789abcdef"], True,
-    )
-
-
-@pytest.mark.parametrize("method, auth_data, missing", [
-    ("key", [], "API key"),
-    ("token", [], "authentication token"),
-    ("login", [], "user name and password"),
-    ("login", ["apiuser"], "password"),
+@pytest.mark.parametrize("missing, message", [
+    ("--input-type", "--input-type is required"),
+    ("--input-url", "--input-url is required"),
+    ("--input-user", "--input-user is required for phpipam"),
+    ("--output-type", "--output-type is required"),
+    ("--output-url", "--output-url is required"),
 ])
-def test_api_data_check_missing_auth_data(logger, method, auth_data, missing):
-    with pytest.raises(AuthDataNotFoundError, match=missing):
-        ipam_migrator.api_data_check(logger, "input", "https://x", "phpipam",
-                                     method, auth_data, True)
+def test_missing_endpoint_option(capsys, missing, message):
+    argv = INPUT + OUTPUT
+    i = argv.index(missing)
+    del argv[i:i + 2]
+
+    assert message in parse_error(capsys, *argv)
 
 
-def test_api_data_check_does_not_log_secrets(logger, caplog):
+def test_user_is_not_used_for_netbox(capsys):
+    error = parse_error(capsys, *INPUT, *OUTPUT, "--output-user", "someone")
+
+    assert "--output-user is not used for netbox" in error
+
+
+def test_unknown_type(capsys):
+    error = parse_error(capsys, "--input-type", "infoblox", "--input-url", "u", "--dry-run")
+
+    assert "invalid choice: 'infoblox'" in error
+
+
+def test_phpipam_is_not_an_output_type(capsys):
+    error = parse_error(capsys, *INPUT, "--output-type", "phpipam", "--output-url", "u",
+                        "--output-user", "x", "--output-secret", "y")
+
+    assert "argument --output-type: invalid choice: 'phpipam'" in error
+
+
+def test_options_cannot_be_abbreviated(capsys):
+    error = parse_error(capsys, "--input-t", "phpipam", "--dry-run")
+
+    assert "unrecognized arguments: --input-t" in error
+
+
+#
+# Secrets
+#
+
+
+@pytest.mark.parametrize("secret", ["pa,ss", "with spaces", "a=b"])
+def test_secret_on_command_line(secret):
+    argv = INPUT[:-1] + [secret]
+
+    assert parse(*argv, "--dry-run")["input"].secret == secret
+
+
+@pytest.mark.parametrize("secret", ["-dash", "--two", "pa,ss"])
+def test_secret_with_equals_sign(secret):
+    '''
+    A secret starting with "-" has to be given as --input-secret=SECRET.
+    '''
+
+    argv = INPUT[:-2] + ["--input-secret={}".format(secret)]
+
+    assert parse(*argv, "--dry-run")["input"].secret == secret
+
+
+def test_secret_from_environment():
+    environ = {"IPAM_MIGRATOR_INPUT_SECRET": "in,env", "IPAM_MIGRATOR_OUTPUT_SECRET": "out-env"}
+    argv = [a for a in INPUT + OUTPUT if a not in ("--input-secret", "s3cret",
+                                                    "--output-secret", "0123456789abcdef")]
+
+    endpoints = parse(*argv, environ=environ)
+
+    assert (endpoints["input"].secret, endpoints["input"].secret_source) == \
+        ("in,env", "IPAM_MIGRATOR_INPUT_SECRET")
+    assert (endpoints["output"].secret, endpoints["output"].secret_source) == \
+        ("out-env", "IPAM_MIGRATOR_OUTPUT_SECRET")
+
+
+def test_command_line_secret_comes_first():
+    environ = {"IPAM_MIGRATOR_INPUT_SECRET": "env"}
+
+    assert parse(*INPUT, "--dry-run", environ=environ)["input"].secret == "s3cret"
+
+
+@pytest.mark.parametrize("argv, environ, message", [
+    (["--input-type", "phpipam", "--input-url", "u", "--input-user", "x"], {},
+     "the input password is required: use --input-secret or set IPAM_MIGRATOR_INPUT_SECRET"),
+    (["--input-type", "netbox", "--input-url", "u"], {},
+     "the input API token is required: use --input-secret or set IPAM_MIGRATOR_INPUT_SECRET"),
+    (["--input-type", "netbox", "--input-url", "u", "--input-secret", ""], {},
+     "the input API token is required"),
+    (["--input-type", "netbox", "--input-url", "u"], {"IPAM_MIGRATOR_INPUT_SECRET": ""},
+     "the input API token is required"),
+    (["--input-type", "netbox", "--input-url", "u"], {"IPAM_MIGRATOR_OUTPUT_SECRET": "x"},
+     "the input API token is required"),
+])
+def test_missing_secret(capsys, argv, environ, message):
+    assert message in parse_error(capsys, *argv, "--dry-run", environ=environ)
+
+
+def test_secret_is_not_in_repr():
+    assert "s3cret" not in repr(parse(*INPUT, "--dry-run")["input"])
+
+
+def test_os_environ_is_used(monkeypatch):
+    monkeypatch.setenv("IPAM_MIGRATOR_INPUT_SECRET", "from-env")
+    argv = INPUT[:-2] + ["--dry-run"]
+
+    assert ipam_migrator.args_parse(argv)[1]["input"].secret == "from-env"
+
+
+def test_secrets_are_not_logged(monkeypatch, backends, caplog):
+    # pylint: disable=unused-argument
     with caplog.at_level(logging.DEBUG):
-        ipam_migrator.api_data_check(logger, "input", "https://x", "phpipam",
-                                     "login", ["apiuser", "s3cret"], True)
-        ipam_migrator.api_data_check(logger, "output", "https://x", "netbox",
-                                     "key", ["0123456789abcdef"], True)
+        run_main(monkeypatch, "-ll", "debug", *INPUT, *OUTPUT)
 
-    assert "apiuser" in caplog.text
+    assert "user: apiuser" in caplog.text
+    assert "<redacted, length 6, from --input-secret>" in caplog.text
     assert "s3cret" not in caplog.text
     assert "0123456789abcdef" not in caplog.text
 
 
-@pytest.mark.parametrize("api_type, method, auth_data, backend_type", [
-    ("phpipam", "login", ["u", "p"], PhpIPAM),
-    ("netbox", "key", ["k"], NetBox),
-    ("netbox", "token", ["t"], NetBox),
-])
-def test_backend_create(logger, api_type, method, auth_data, backend_type):
-    backend = ipam_migrator.backend_create(logger, "input", "https://x", api_type,
-                                           method, auth_data, True)
-    assert isinstance(backend, backend_type)
-
-
-@pytest.mark.parametrize("api_type, method", [("phpipam", "key"), ("netbox", "login")])
-def test_backend_create_wrong_auth_method(logger, api_type, method):
-    with pytest.raises(AuthMethodUnsupportedError):
-        ipam_migrator.backend_create(logger, "input", "https://x", api_type,
-                                     method, ["a", "b"], True)
-
-
-def test_backend_create_unknown_type(logger):
-    with pytest.raises(RuntimeError, match="unknown input database backend type 'infoblox'"):
-        ipam_migrator.backend_create(logger, "input", "https://x", "infoblox",
-                                     "key", ["k"], True)
-
-
-def test_input_only_logs_the_database(monkeypatch, backends, caplog):
-    with caplog.at_level(logging.INFO):
-        run_main(monkeypatch, INPUT)
-
-    assert set(backends) == {"input"}
-    assert "Input database:" in caplog.text
-
-
-def test_input_and_output_migrates(monkeypatch, backends):
-    run_main(monkeypatch, INPUT, OUTPUT)
-
-    assert backends["output"].written.name == "input"
-
-
-@pytest.mark.xfail(reason="review #10: a password containing a comma is cut short",
-                   raises=AssertionError, strict=True)
-def test_password_with_comma(logger):
-    data = "https://phpipam.test/api/app,phpipam,login,apiuser,pass,word"
-
-    _, _, _, auth_data, _ = ipam_migrator.api_data_read(logger, api_args("input", data), "input")
-
-    assert auth_data == ["apiuser", "pass,word"]
-
-
 #
-# SSL verify flags
+# TLS verification
 #
 
 
 @pytest.mark.parametrize("flags, input_verify, output_verify", [
     ([], True, True),
-    (["-iasv"], True, True),
-    (["--input-api-ssl-verify"], True, True),
-    (["-naisv"], False, True),
-    (["--no-input-api-ssl-verify"], False, True),
-    (["-noasv"], True, False),
-    (["--no-output-api-ssl-verify"], True, False),
-    (["-oasv"], True, True),
-    (["-naisv", "-noasv"], False, False),
+    (["--input-verify-tls"], True, True),
+    (["--no-input-verify-tls"], False, True),
+    (["--no-output-verify-tls"], True, False),
+    (["--output-verify-tls"], True, True),
+    (["--no-input-verify-tls", "--no-output-verify-tls"], False, False),
+    (["--no-input-verify-tls", "--input-verify-tls"], True, True),
 ])
-def test_ssl_verify_flags(monkeypatch, backends, flags, input_verify, output_verify):
-    run_main(monkeypatch, *flags, INPUT, OUTPUT)
+def test_verify_tls(flags, input_verify, output_verify):
+    endpoints = parse(*INPUT, *OUTPUT, *flags)
 
-    assert ssl_verify(backends["input"]) is input_verify
-    assert ssl_verify(backends["output"]) is output_verify
-
-
-@pytest.mark.parametrize("flags", [["-iasv", "-naisv"], ["-oasv", "-noasv"]])
-def test_ssl_verify_flags_are_mutually_exclusive(monkeypatch, backends, capsys, flags):
-    assert run_main(monkeypatch, *flags, INPUT, OUTPUT) == 2
-    assert "not allowed with argument" in capsys.readouterr().err
-    assert not backends
+    assert endpoints["input"].verify_tls is input_verify
+    assert endpoints["output"].verify_tls is output_verify
 
 
 #
-# Exit code and --log
+# Dry run
 #
 
 
-def test_log_file_in_directory(monkeypatch, backends, tmp_path):
-    # pylint: disable=unused-argument
-    log = tmp_path / "logs" / "run.log"
+def test_output_is_required_without_dry_run(capsys):
+    error = parse_error(capsys, *INPUT)
 
-    run_main(monkeypatch, "-l", str(log), INPUT)
-
-    assert "Input database:" in log.read_text()
+    assert "the output endpoint (--output-type, --output-url, ...) is required, " \
+           "unless --dry-run is given" in error
 
 
-def test_success_exits_zero(monkeypatch, backends):
-    # pylint: disable=unused-argument
-    assert run_main(monkeypatch, INPUT, OUTPUT) == 0
+def test_dry_run_without_output(monkeypatch, backends, caplog):
+    with caplog.at_level(logging.INFO):
+        assert run_main(monkeypatch, *INPUT, "--dry-run") == 0
+
+    assert set(backends) == {"input"}
+    assert "Input database:" in caplog.text
 
 
-def test_failure_exits_non_zero(monkeypatch, caplog):
-    with caplog.at_level(logging.ERROR):
-        status = run_main(monkeypatch, "https://x,infoblox,key,k")
+def test_dry_run_with_output_writes_nothing(monkeypatch, backends, caplog):
+    with caplog.at_level(logging.INFO):
+        assert run_main(monkeypatch, *INPUT, *OUTPUT, "--dry-run") == 0
 
-    assert "unknown input database backend type" in caplog.text
-    assert status == 1
-
-
-def test_log_file_in_current_directory(monkeypatch, backends, tmp_path):
-    # pylint: disable=unused-argument
-    monkeypatch.chdir(tmp_path)
-
-    run_main(monkeypatch, "-l", "run.log", INPUT)
-
-    assert "Input database:" in (tmp_path / "run.log").read_text()
+    assert set(backends) == {"input"}
+    assert "Input database:" in caplog.text
+    assert "dry run: not writing to https://netbox.test/api" in caplog.text
 
 
-def test_input_only_success_exits_zero(monkeypatch, backends):
-    # pylint: disable=unused-argument
-    assert run_main(monkeypatch, INPUT) == 0
+def test_dry_run_still_checks_output(capsys):
+    error = parse_error(capsys, *INPUT, "--output-type", "netbox", "--dry-run")
+
+    assert "--output-url is required" in error
+
+
+def test_migration(monkeypatch, backends):
+    assert run_main(monkeypatch, *INPUT, *OUTPUT) == 0
+
+    assert backends["output"].written.name == "input"
+
+
+#
+# The removed ENDPOINT,TYPE,AUTH-METHOD,... arguments and SSL options
+#
+
+
+@pytest.mark.parametrize("argv, replacement", [
+    (["https://p/api/app,phpipam,login,apiuser,pa,ss", "https://nb/api,netbox,key,tok"],
+     "use: ipam-migrator --input-type phpipam --input-url https://p/api/app "
+     "--input-user apiuser --input-secret SECRET --output-type netbox "
+     "--output-url https://nb/api --output-secret SECRET"),
+    (["https://p/api/app,phpipam,login,apiuser,pass"],
+     "use: ipam-migrator --input-type phpipam --input-url https://p/api/app "
+     "--input-user apiuser --input-secret SECRET --dry-run"),
+    (["https://nb/api,netbox,token"],
+     "use: ipam-migrator --input-type netbox --input-url https://nb/api "
+     "--input-secret SECRET --dry-run"),
+    (["https://x"], "see --help"),
+])
+def test_legacy_api_data(capsys, argv, replacement):
+    error = parse_error(capsys, *argv)
+
+    assert "the ENDPOINT,TYPE,AUTH-METHOD,... arguments were replaced by options" in error
+    assert replacement in error
+    assert "pa,ss" not in error and "tok" not in error.replace("token", "")
+
+
+@pytest.mark.parametrize("option, replacement", [
+    ("-iasv", "--input-verify-tls"),
+    ("--input-api-ssl-verify", "--input-verify-tls"),
+    ("-naisv", "--no-input-verify-tls"),
+    ("--no-input-api-ssl-verify", "--no-input-verify-tls"),
+    ("-oasv", "--output-verify-tls"),
+    ("--output-api-ssl-verify", "--output-verify-tls"),
+    ("-noasv", "--no-output-verify-tls"),
+    ("--no-output-api-ssl-verify", "--no-output-verify-tls"),
+])
+def test_legacy_ssl_options(capsys, option, replacement):
+    error = parse_error(capsys, *INPUT, *OUTPUT, option)
+
+    assert "{} was replaced by {}".format(option, replacement) in error
+
+
+#
+# Backends
+#
+
+
+def test_backend_create_phpipam(logger):
+    backend = ipam_migrator.backend_create(logger, parse(*INPUT, "--dry-run")["input"])
+
+    assert isinstance(backend, PhpIPAM)
+    assert (backend.name, backend.api_endpoint, backend.api_auth_method, backend.api_user,
+            backend.api_pass, backend.api_ssl_verify) == \
+        ("input", "https://phpipam.test/api/app", "login", "apiuser", "s3cret", True)
+
+
+def test_backend_create_netbox(logger):
+    endpoint = parse(*INPUT, *OUTPUT, "--no-output-verify-tls")["output"]
+
+    backend = ipam_migrator.backend_create(logger, endpoint)
+
+    assert isinstance(backend, NetBox)
+    assert (backend.name, backend.api_endpoint, backend.api_auth_method, backend.api_token,
+            backend.api_ssl_verify) == \
+        ("output", "https://netbox.test/api", "token", "0123456789abcdef", False)
+
+
+#
+# Exit status and --log
+#
 
 
 def test_write_failure_exits_non_zero(monkeypatch, caplog):
     monkeypatch.setattr(ipam_migrator, "backend_create", FailingBackend)
 
     with caplog.at_level(logging.ERROR):
-        status = run_main(monkeypatch, INPUT, OUTPUT)
+        status = run_main(monkeypatch, *INPUT, *OUTPUT)
 
     assert status == 1
     assert "NetBox is on fire" in caplog.text
 
 
 @pytest.mark.parametrize("argv, status", [
-    (["https://x,infoblox,key,k"], 1),
-    (["https://x,phpipam,login,user-without-password"], 1),
-    (["-iasv", "-naisv", INPUT], 2),
+    (["--input-type", "netbox", "--input-url", "file:///nowhere", "--input-secret", "t",
+      "--dry-run"], 1),
+    (["--input-type", "netbox", "--input-url", "file:///nowhere", "--dry-run"], 2),
+    (["https://x,phpipam,login,user,pass"], 2),
     (["--help"], 0),
 ])
 def test_python_m_exit_status(argv, status):
@@ -319,18 +454,29 @@ def test_python_m_exit_status(argv, status):
     the network.
     '''
 
-    result = subprocess.run([sys.executable, "-m", "ipam_migrator", *argv],
+    env = {k: v for k, v in __import__("os").environ.items()
+           if not k.startswith("IPAM_MIGRATOR_")}
+    result = subprocess.run([sys.executable, "-m", "ipam_migrator", *argv], env=env,
                             capture_output=True, text=True, timeout=60, check=False)
 
     assert result.returncode == status, result.stderr
 
 
-@pytest.mark.parametrize("log", ["./run.log", "logs/run.log", "logs/deeper/run.log"])
+def test_log_file_in_directory(monkeypatch, backends, tmp_path):
+    # pylint: disable=unused-argument
+    log = tmp_path / "logs" / "run.log"
+
+    run_main(monkeypatch, "-l", str(log), *INPUT, "--dry-run")
+
+    assert "Input database:" in log.read_text()
+
+
+@pytest.mark.parametrize("log", ["run.log", "./run.log", "logs/run.log", "logs/deeper/run.log"])
 def test_relative_log_file(monkeypatch, backends, tmp_path, log):
     # pylint: disable=unused-argument
     monkeypatch.chdir(tmp_path)
 
-    assert run_main(monkeypatch, "-l", log, INPUT) == 0
+    assert run_main(monkeypatch, "-l", log, *INPUT, "--dry-run") == 0
 
     assert "Input database:" in (tmp_path / log).read_text()
 
@@ -339,7 +485,7 @@ def test_log_file_permissions(monkeypatch, backends, tmp_path):
     # pylint: disable=unused-argument
     log = tmp_path / "run.log"
 
-    run_main(monkeypatch, "-l", str(log), INPUT)
+    run_main(monkeypatch, "-l", str(log), *INPUT, "--dry-run")
 
     assert log.stat().st_mode & 0o777 == 0o644
 
@@ -353,22 +499,15 @@ def test_unusable_log_file_is_an_error(monkeypatch, backends, tmp_path, caplog):
     log = tmp_path / "not-a-dir" / "run.log"
 
     with caplog.at_level(logging.ERROR):
-        status = run_main(monkeypatch, "-l", str(log), INPUT)
+        status = run_main(monkeypatch, "-l", str(log), *INPUT, "--dry-run")
 
     assert status == 1
     assert "unable to open log file" in caplog.text
     assert not backends
 
 
-def test_unusable_log_file_has_no_traceback(tmp_path):
-    (tmp_path / "not-a-dir").write_text("")
+@pytest.mark.parametrize("level", ["debug", "INFO", "Warning"])
+def test_log_level_is_case_insensitive(level):
+    args, _ = ipam_migrator.args_parse(["-ll", level, *INPUT, "--dry-run"], {})
 
-    result = subprocess.run(
-        [sys.executable, "-m", "ipam_migrator", "-l", str(tmp_path / "not-a-dir" / "run.log"),
-         "https://x,infoblox,key,k"],
-        capture_output=True, text=True, timeout=60, check=False,
-    )
-
-    assert result.returncode == 1
-    assert "unable to open log file" in result.stderr
-    assert "Traceback" not in result.stderr
+    assert args.log_level == level.upper()

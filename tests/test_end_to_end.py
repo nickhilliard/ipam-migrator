@@ -53,17 +53,18 @@ def reset_main_logger():
 
 
 @pytest.fixture
-def migrate(monkeypatch, connection_strings, caplog):
+def migrate(monkeypatch, endpoint_args, caplog):
     '''
-    Run a phpIPAM to NetBox migration, and check that it logged no errors.
+    Run a phpIPAM to NetBox migration, and check that it succeeded and
+    logged no errors.
     '''
 
     def run():
         monkeypatch.setattr(sys, "argv", [
-            "ipam-migrator", connection_strings["input"], connection_strings["output"],
+            "ipam-migrator", *endpoint_args["input"], *endpoint_args["output"],
         ])
         with caplog.at_level(logging.INFO):
-            ipam_migrator.main()
+            assert ipam_migrator.main() == 0
         errors = [rec for rec in caplog.records if rec.levelno >= logging.ERROR]
         assert not errors, "migration logged errors:\n{}".format(caplog.text)
 

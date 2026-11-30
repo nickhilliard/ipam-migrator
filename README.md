@@ -7,7 +7,7 @@ IPAM data migration tool for between phpIPAM and NetBox. Currently supports read
 Prerequisites
 -------------
 
-* **Python**, version **3.8** or later (tested on 3.12), including the `venv`
+* **Python**, version **3.9** or later (tested on 3.12), including the `venv`
   module (on Debian/Ubuntu: `apt install python3-venv`)
 
 ipam-migrator is a standard Python package (configured entirely in
@@ -88,60 +88,112 @@ Running
 
 Once ipam-migrator is installed and configured, it can be executed by simply running the `ipam-migrator` command if it is located in the `PATH` environment variable, or by running the executable directly if it is not.
 
-The command `ipam-migrator --help` documents the optional arguments which can be used.
+Each endpoint is configured with its own options: `--input-*` for the database to read, and `--output-*` for the database to write to. `ipam-migrator --help` documents them:
 
 ```
-usage: ipam-migrator [-h] [-l FILE] [-ll LEVEL] [-iasv | -naisv]
-                     [-oasv | -noasv]
-                     INPUT-API-ENDPOINT,TYPE,AUTH-METHOD,KEY|TOKEN|USER,PASSWORD
-                     [OUTPUT-API-ENDPOINT,TYPE,AUTH-METHOD,KEY|TOKEN|USER,PASSWORD]
+usage: ipam-migrator [-h] [--input-type {netbox,phpipam}] [--input-url URL]
+                     [--input-user USER] [--input-secret SECRET]
+                     [--input-verify-tls | --no-input-verify-tls]
+                     [--output-type {netbox}] [--output-url URL]
+                     [--output-user USER] [--output-secret SECRET]
+                     [--output-verify-tls | --no-output-verify-tls]
+                     [--dry-run] [-l FILE] [-ll LEVEL]
 
-Transfer IPAM information between two (possibly differing) systems
+Transfer IPAM information between two (possibly differing) systems. Reads the
+input database, and writes it to the output database.
 
-positional arguments:
-  INPUT-API-ENDPOINT,TYPE,AUTH-METHOD,KEY|TOKEN|(USER,PASSWORD)
-                        input database API endpoint, type, authentication
-                        method and required information
-  OUTPUT-API-ENDPOINT,TYPE,AUTH-METHOD,KEY|TOKEN|(USER,PASSWORD)
-                        output database API endpoint, type, authentication
-                        method and required information
-
-optional arguments:
+options:
   -h, --help            show this help message and exit
-  -l FILE, --log FILE   log output to FILE
-  -ll LEVEL, --log-level LEVEL
-                        use LEVEL as the logging level parameter
-  -iasv, --input-api-ssl-verify
-                        verify the input API endpoint SSL certificate
-                        (default)
-  -naisv, --no-input-api-ssl-verify
-                        do NOT verify the input API endpoint SSL certificate
-  -oasv, --output-api-ssl-verify
-                        verify the output API endpoint SSL certificate
-                        (default)
-  -noasv, --no-output-api-ssl-verify
-                        do NOT verify the output API endpoint SSL certificate
+  --dry-run             read and log the input database, and don't write
+                        anything
+  -l, --log FILE        log output to FILE
+  -ll, --log-level LEVEL
+                        use LEVEL as the logging level (default: INFO)
+
+input endpoint:
+  required
+
+  --input-type {netbox,phpipam}
+                        input backend type
+  --input-url URL       input API endpoint URL
+  --input-user USER     input user name (phpipam only)
+  --input-secret SECRET
+                        input password (phpipam) or API token (netbox);
+                        default: $IPAM_MIGRATOR_INPUT_SECRET
+  --input-verify-tls, --no-input-verify-tls
+                        verify the input endpoint's TLS certificate
+
+output endpoint:
+  required, unless --dry-run is given
+
+  --output-type {netbox}
+                        output backend type
+  --output-url URL      output API endpoint URL
+  --output-user USER    output user name (phpipam only)
+  --output-secret SECRET
+                        output password (phpipam) or API token (netbox);
+                        default: $IPAM_MIGRATOR_OUTPUT_SECRET
+  --output-verify-tls, --no-output-verify-tls
+                        verify the output endpoint's TLS certificate
+
+The secret (password or API token) for an endpoint can also be set in the
+environment variable IPAM_MIGRATOR_INPUT_SECRET or
+IPAM_MIGRATOR_OUTPUT_SECRET. --input-secret and --output-secret take
+precedence over these.
 ```
 
-Specifying both an input and output API endpoint will migrate all data from the input to the output. Specifying just an input API endpoint will make ipam-migrator read all data from the input and output it to the logger, which is useful for verifying that the information being migrated to an output is correct before actually sending it.
+The endpoint options are:
+  * `--input-type` / `--output-type`: the backend type, `phpipam` (input only) or `netbox`
+  * `--input-url` / `--output-url`: the API endpoint URL
+  * `--input-user` / `--output-user`: the user name, for phpIPAM only
+  * `--input-secret` / `--output-secret`: the password (phpIPAM) or API token (NetBox)
+  * `--no-input-verify-tls` / `--no-output-verify-tls`: don't verify the endpoint's TLS certificate
+
+Without `--dry-run`, all data is read from the input and written to the output, and the output options are required. With `--dry-run`, the input is read and logged, and nothing is written, which is useful for checking what would be migrated before actually sending it. Output options given with `--dry-run` are still checked, so `--dry-run` can be added to a full command line.
 
 ipam-migrator exits with status 0 on success, and 1 if reading or writing failed (the error is logged). Invalid command line arguments exit with status 2.
 
-For input from phpIPAM, assuming that phpIPAM is installed at https://www.example.com/phpipam/, and the App ID configured in phpIPAM is set to be `ipamexport`, use the following values:
-  * INPUT-API-ENDPOINT: https://www.example.com/phpipam/api/ipamexport/
-  * TYPE: `phpipam`
-  * AUTH-METHOD: `login`
-  * USER: the username that you created for this application
-  * PASSWORD: the password for this username
+For input from phpIPAM, assuming that phpIPAM is installed at https://www.example.com/phpipam/, and the App ID configured in phpIPAM is set to be `ipamexport`, use:
+  * `--input-type phpipam`
+  * `--input-url https://www.example.com/phpipam/api/ipamexport/`
+  * `--input-user`: the username that you created for this application
+  * `--input-secret`: the password for this username
 
 A sample command line to test this configuration with username `phpipamapi` might look like this:
 
 ```
-ipam-migrator --log-level DEBUG https://www.example.com/phpipam/api/ipamexport,phpipam,login,phpipamapi,mysecur3passw0rd
+ipam-migrator --log-level DEBUG --dry-run \
+  --input-type phpipam --input-url https://www.example.com/phpipam/api/ipamexport \
+  --input-user phpipamapi --input-secret mysecur3passw0rd
 ```
 
 Or to execute an import:
 
 ```
-ipam-migrator --log-level DEBUG https://www.example.com/phpipam/api/ipamexport,phpipam,login,phpipamapi,mysecur3passw0rd https://www.example.com/netbox/api/,netbox,key,mynetboxapikey
+ipam-migrator --log-level DEBUG \
+  --input-type phpipam --input-url https://www.example.com/phpipam/api/ipamexport \
+  --input-user phpipamapi --input-secret mysecur3passw0rd \
+  --output-type netbox --output-url https://www.example.com/netbox/api \
+  --output-secret mynetboxapitoken
 ```
+
+A secret that starts with `-` has to be given with an equals sign, e.g. `--input-secret=-secret`.
+
+### Keeping secrets off the command line
+
+Passwords and API tokens on the command line can be seen by other users in the process list, and end up in shell history. To avoid that, leave out `--input-secret` and `--output-secret`, and set the environment variables `IPAM_MIGRATOR_INPUT_SECRET` and `IPAM_MIGRATOR_OUTPUT_SECRET` instead, for example by reading them without echoing them:
+
+```
+read -rs IPAM_MIGRATOR_INPUT_SECRET && export IPAM_MIGRATOR_INPUT_SECRET
+read -rs IPAM_MIGRATOR_OUTPUT_SECRET && export IPAM_MIGRATOR_OUTPUT_SECRET
+ipam-migrator \
+  --input-type phpipam --input-url https://www.example.com/phpipam/api/ipamexport \
+  --input-user phpipamapi \
+  --output-type netbox --output-url https://www.example.com/netbox/api
+```
+
+`--input-secret` and `--output-secret` take precedence over the environment variables.
+
+### Upgrading from the ENDPOINT,TYPE,AUTH-METHOD,... arguments
+
+Earlier versions took each endpoint as one argument, `ENDPOINT,TYPE,AUTH-METHOD,KEY|TOKEN|USER,PASSWORD`, and used `-iasv`, `-naisv`, `-oasv` and `-noasv` for SSL verification. These were replaced by the options above; the authentication method is no longer needed, as it follows from the backend type. Running ipam-migrator with the old arguments fails, with an error that shows the equivalent options. Reading the input without an output now needs `--dry-run`.

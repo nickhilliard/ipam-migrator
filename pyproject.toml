@@ -8,7 +8,7 @@ version = "1.0.0"
 dependencies = [
   "requests",
 ]
-requires-python = ">=3.8"
+requires-python = ">=3.9"
 authors = [
   {name = "Callum Dickinson", email = "callum.dickinson@catalyst.net.nz"},
 ]
