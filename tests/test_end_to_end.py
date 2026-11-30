@@ -192,6 +192,29 @@ def test_migration_with_missing_references(migrate, fake_phpipam, fake_netbox, c
     assert "Skipped 1 IP addresses" in caplog.text
 
 
+@pytest.mark.parametrize("vrfs, vlans", [(False, True), (True, False), (False, False)])
+def test_migration_without_vrfs_or_vlans(migrate, fake_phpipam, fake_netbox, vrfs, vlans):
+    '''
+    A phpIPAM install without VRFs or VLANs (which phpIPAM answers with
+    HTTP 404 "No vrfs configured" or "No vlans configured").
+    '''
+
+    if vrfs:
+        fake_phpipam.add_vrf(1, "65000:1")
+    if vlans:
+        fake_phpipam.add_vlan(1, 100)
+    fake_phpipam.add_section(1)
+    fake_phpipam.add_subnet(10, 1, "10.0.0.0", 24)
+    fake_phpipam.add_address(100, 10, "10.0.0.5")
+
+    migrate()
+
+    assert len(fake_netbox.all("vrfs")) == int(vrfs)
+    assert len(fake_netbox.all("vlans")) == int(vlans)
+    assert [p["prefix"] for p in fake_netbox.all("prefixes")] == ["10.0.0.0/24"]
+    assert [ip["address"] for ip in fake_netbox.all("ip-addresses")] == ["10.0.0.5/24"]
+
+
 def test_migration_without_subnets(migrate, fake_phpipam, fake_netbox):
     '''
     Sections without subnets ("No subnets found") are not an error.

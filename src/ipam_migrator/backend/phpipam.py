@@ -130,6 +130,14 @@ class PhpIPAM(BaseBackend):
     # because it expired.
     TOKEN_REJECTED_CODES = (401, 403)
 
+    # phpIPAM answers a request for an empty list with an error (HTTP
+    # 404), not an empty list. These are its messages, by controller.
+    EMPTY_LIST_MESSAGES = {
+        "vlans": "No vlans configured",
+        "vrfs": "No vrfs configured",
+        "l2domains": "No domains configured",
+    }
+
 
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     def __init__(self,
@@ -283,6 +291,20 @@ class PhpIPAM(BaseBackend):
             return False
         return isinstance(obj, dict) and not obj.get("success", True) and \
             obj.get("code") in self.TOKEN_REJECTED_CODES
+
+
+    def api_read_list(self, controller):
+        '''
+        Read the list of all objects of a controller (e.g. "vrfs"), which
+        is empty if phpIPAM says there are none.
+        '''
+
+        try:
+            return self.api_read(controller)
+        except APIReadError as err:
+            if err.api_message == self.EMPTY_LIST_MESSAGES.get(controller):
+                return []
+            raise
 
 
     def api_read(self, *args, data=None):
@@ -497,7 +519,7 @@ class PhpIPAM(BaseBackend):
         self.logger.info("Searching for L2 domains...")
 
         try:
-            domains = self.api_read("l2domains")
+            domains = self.api_read_list("l2domains")
         except APIReadError as err:
             self.logger.warning(
                 "unable to read L2 domains ({}), "
@@ -529,13 +551,12 @@ class PhpIPAM(BaseBackend):
 
         self.logger.info("Searching for VLANs...")
 
-        # TODO: check if VRF module is enabled in configuration before attempting to list them
 
         # GET command for the VLANs controller is not supported in phpIPAM
         # versions older than 1.3. It's much faster, though, so use it if
         # it's available.
         if "GET" in self.api_controller_methods("vlans")[("vlans",)]:
-            for data in self.api_read("vlans"):
+            for data in self.api_read_list("vlans"):
                 i = data["id"]
                 vlans[i] = self.vlan_get(data, vlan_groups)
                 self.logger.debug("found {}".format(vlans[i]))
@@ -573,7 +594,7 @@ class PhpIPAM(BaseBackend):
         # versions older than 1.3. It's much faster, though, so use it if
         # it's available.
         if "GET" in self.api_controller_methods("vrfs")[("vrfs",)]:
-            for data in self.api_read("vrfs"):
+            for data in self.api_read_list("vrfs"):
                 i = data["id"]
                 vrfs[i] = self.vrf_get(data)
                 self.logger.debug("found {}".format(vrfs[i]))
@@ -590,7 +611,8 @@ class PhpIPAM(BaseBackend):
                     vrfs[i] = self.vrf_get(self.api_read("vrfs", i))
                     self.logger.debug("found {}".format(vrfs[i]))
                 except APIReadError as err:
-                    if err.api_message == "Invalid VRF id":
+                    # The message differs between phpIPAM versions.
+                    if err.api_message in ("Invalid VRF id", "VRF not found"):
                         continue
                     else:
                         raise

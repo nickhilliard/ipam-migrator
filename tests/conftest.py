@@ -202,6 +202,13 @@ class FakePhpIPAM:
         '''
 
         parts = path.split("/")
+        empty_lists = {
+            "vlans": "No vlans configured",
+            "vrfs": "No vrfs configured",
+            "l2domains": "No domains configured",
+        }
+        if path in empty_lists:
+            return empty_lists[path]
         if parts[0] == "sections" and parts[-1] == "subnets":
             return "No subnets found"
         if parts[0] == "subnets" and parts[-1] == "addresses":
@@ -209,7 +216,7 @@ class FakePhpIPAM:
         if parts[0] == "vlans" and len(parts) == 2:
             return "Vlan not found"
         if parts[0] == "vrfs" and len(parts) == 2:
-            return "Invalid VRF id"
+            return "VRF not found"
         return "Invalid Id"
 
     @staticmethod

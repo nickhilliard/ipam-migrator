@@ -564,3 +564,45 @@ def test_close(phpipam, monkeypatch):
     phpipam.close()
 
     assert closed == [True]
+
+
+#
+# Empty lists
+#
+
+
+@pytest.mark.parametrize("read", ["vlans_read", "vrfs_read", "vlan_groups_read"])
+def test_empty_lists(phpipam, fake_phpipam, caplog, read):
+    '''
+    phpIPAM answers a request for an empty list with HTTP 404 and e.g.
+    "No vrfs configured".
+    '''
+
+    # pylint: disable=unused-argument
+    with caplog.at_level(logging.WARNING):
+        assert getattr(phpipam, read)() == {}
+
+    assert not caplog.records
+
+
+@pytest.mark.parametrize("controller", ["vlans", "vrfs"])
+def test_other_list_errors_are_raised(phpipam, fake_phpipam, controller):
+    fake_phpipam.errors[controller] = (500, "database is on fire")
+
+    with pytest.raises(APIReadError, match="database is on fire"):
+        getattr(phpipam, "{}_read".format(controller))()
+
+
+@pytest.mark.parametrize("message", ["VRF not found", "Invalid VRF id"])
+def test_vrfs_iterative_fallback_not_found_messages(phpipam, fake_phpipam, message):
+    '''
+    phpIPAM versions differ in the message for a VRF ID that doesn't exist.
+    '''
+
+    fake_phpipam.bulk_get = False
+    fake_phpipam.add_vrf(5, "65000:5")
+    for i in range(1, 4095):
+        if i != 5:
+            fake_phpipam.errors["vrfs/{}".format(i)] = (404, message)
+
+    assert [vrf.rd for vrf in phpipam.vrfs_read().values()] == ["65000:5"]
