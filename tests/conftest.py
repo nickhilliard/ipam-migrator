@@ -36,6 +36,7 @@ import datetime
 import ipaddress
 import json
 import logging
+import re
 import urllib.parse
 
 import pytest
@@ -324,6 +325,8 @@ class FakePhpIPAM:
 
 
 NETBOX_KINDS = ("vrfs", "vlan-groups", "vlans", "prefixes", "ip-addresses")
+# NetBox's DNSValidator (netbox/ipam/validators.py).
+NETBOX_DNS_NAME_RE = re.compile(r"^([0-9A-Za-z_-]+|\*)(\.[0-9A-Za-z_-]+)*\.?$")
 NETBOX_PAGE_SIZE = 50
 
 
@@ -339,6 +342,23 @@ class FakeNetBox:
     def __init__(self):
         self.objects = {kind: {} for kind in NETBOX_KINDS}
         self.next_id = 1
+        # Tests can make NetBox reject objects: rejections[kind] is a
+        # function of the written data, returning NetBox's error (a dict
+        # of field to messages) or None.
+        self.rejections = {}
+
+    def _validate(self, kind, data):
+        '''
+        NetBox's validation of written data: a dict of errors, or None.
+        '''
+
+        dns_name = data.get("dns_name") if kind == "ip-addresses" else None
+        if dns_name and (len(dns_name) > 255 or not NETBOX_DNS_NAME_RE.match(dns_name)):
+            return {"dns_name": ["Only alphanumeric characters, asterisks, hyphens, periods, "
+                                 "and underscores are allowed in DNS names"]}
+        if kind in self.rejections:
+            return self.rejections[kind](data)
+        return None
 
     def handle(self, method, path, kwargs):
         # pylint: disable=missing-function-docstring,too-many-return-statements
@@ -355,12 +375,17 @@ class FakeNetBox:
 
         if method == "GET" and obj_id is None:
             return self._list(kind, path, urllib.parse.parse_qs(url.query))
+        if method in ("POST", "PUT"):
+            data = json.loads(kwargs["data"])
+            errors = self._validate(kind, data)
+            if errors:
+                return FakeResponse(400, errors)
         if method == "POST" and obj_id is None:
-            return FakeResponse(201, self._store(kind, json.loads(kwargs["data"])))
+            return FakeResponse(201, self._store(kind, data))
         if method == "PUT" and obj_id is not None:
             if obj_id not in self.objects[kind]:
                 return FakeResponse(404, {"detail": "Not found."})
-            return FakeResponse(200, self._store(kind, json.loads(kwargs["data"]), obj_id))
+            return FakeResponse(200, self._store(kind, data, obj_id))
         return FakeResponse(405, {"detail": "Method \"{}\" not allowed.".format(method)})
 
     @staticmethod

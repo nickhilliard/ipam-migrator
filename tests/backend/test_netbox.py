@@ -46,6 +46,7 @@ from ipam_migrator.exception import APIGetError
 from ipam_migrator.exception import APIReadError
 from ipam_migrator.exception import APIWriteError
 from ipam_migrator.exception import AuthMethodUnsupportedError
+from ipam_migrator.exception import WriteIncompleteError
 
 
 def by_key(objects, key):
@@ -621,6 +622,163 @@ def test_no_skipped_warning_when_nothing_is_skipped(netbox, fake_netbox, caplog)
         netbox.database_write(sample_database())
 
     assert not caplog.records
+
+
+#
+# Hostnames that aren't valid DNS names
+#
+
+
+@pytest.mark.parametrize("hostname", [
+    "web1.example.com", "web1", "*", "_srv._tcp.example.com", "host.", "UPPER-case_1",
+])
+def test_valid_hostname(netbox, fake_netbox, caplog, hostname):
+    with caplog.at_level(logging.WARNING):
+        netbox.database_write(Database("input", ip_addresses={
+            1: IPAddress(1, "10.0.0.5/24", hostname=hostname, note="rack 4"),
+        }))
+
+    ip_address, = fake_netbox.all("ip-addresses")
+    assert (ip_address["dns_name"], ip_address["comments"]) == (hostname, "rack 4")
+    assert not caplog.records
+
+
+@pytest.mark.parametrize("hostname, note, comments", [
+    ("john laptop", None, "Hostname: john laptop"),
+    ("john laptop", "rack 4", "rack 4\n\nHostname: john laptop"),
+    ("a/b", "", "Hostname: a/b"),
+    ("printer (2nd floor)", None, "Hostname: printer (2nd floor)"),
+    ("x" * 256, None, "Hostname: " + "x" * 256),
+])
+def test_invalid_hostname_goes_to_comments(netbox, fake_netbox, caplog, hostname, note,
+                                           comments):
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
+    with caplog.at_level(logging.WARNING):
+        netbox.database_write(Database("input", ip_addresses={
+            1: IPAddress(1, "10.0.0.5/24", hostname=hostname, note=note),
+        }))
+
+    ip_address, = fake_netbox.all("ip-addresses")
+    assert (ip_address["dns_name"], ip_address["comments"]) == ("", comments)
+    assert "isn't a valid DNS name" in caplog.text
+
+
+def test_hostname_is_stripped(netbox, fake_netbox):
+    netbox.database_write(Database("input", ip_addresses={
+        1: IPAddress(1, "10.0.0.5/24", hostname=" web1.example.com "),
+    }))
+
+    assert fake_netbox.all("ip-addresses")[0]["dns_name"] == "web1.example.com"
+
+
+def test_invalid_hostname_rerun(netbox, fake_netbox, http):
+    database = Database("input", ip_addresses={
+        1: IPAddress(1, "10.0.0.5/24", hostname="john laptop", note="rack 4"),
+    })
+
+    netbox.database_write(database)
+    first = [dict(ip) for ip in fake_netbox.all("ip-addresses")]
+    netbox.database_write(database)
+
+    assert fake_netbox.all("ip-addresses") == first
+    assert len(http.methods("POST")) == 1
+
+
+#
+# Objects NetBox rejects
+#
+
+
+def reject_prefix(prefix):
+    '''
+    A fake NetBox rejection for the given prefix.
+    '''
+
+    return lambda data: {"prefix": ["not today"]} if data["prefix"] == prefix else None
+
+
+def test_rejected_object_does_not_stop_the_write(netbox, fake_netbox, caplog):
+    fake_netbox.rejections["prefixes"] = reject_prefix("10.1.0.0/24")
+
+    with caplog.at_level(logging.ERROR), pytest.raises(WriteIncompleteError) as exc:
+        netbox.database_write(sample_database())
+
+    assert exc.value.rejected == 1
+    assert sorted(p["prefix"] for p in fake_netbox.all("prefixes")) == \
+        ["10.0.0.0/24", "2001:db8::/64"]
+    assert len(fake_netbox.all("ip-addresses")) == 2
+    assert "NetBox rejected prefix 10.1.0.0/24" in caplog.text
+    assert "prefix: ['not today']" in caplog.text
+    assert "NetBox rejected 1 prefixes" in caplog.text
+
+
+def test_objects_in_a_rejected_vrf_are_skipped(netbox, fake_netbox, caplog):
+    fake_netbox.rejections["vrfs"] = lambda data: {"rd": ["bad"]} if data["rd"] == "65000:1" \
+        else None
+
+    with caplog.at_level(logging.WARNING), pytest.raises(WriteIncompleteError) as exc:
+        netbox.database_write(Database(
+            "input",
+            vrfs={1: VRF(1, "65000:1"), 2: VRF(2, "65000:2")},
+            prefixes={1: Prefix(1, "10.0.0.0/24", vrf_id=1), 2: Prefix(2, "10.0.0.0/24", vrf_id=2)},
+            ip_addresses={1: IPAddress(1, "10.0.0.5/24", vrf_id=1)},
+        ))
+
+    assert exc.value.rejected == 1
+    assert [vrf["rd"] for vrf in fake_netbox.all("vrfs")] == ["65000:2"]
+    assert len(fake_netbox.all("prefixes")) == 1
+    assert not fake_netbox.all("ip-addresses")
+    assert "Skipped 1 prefixes" in caplog.text
+    assert "Skipped 1 IP addresses" in caplog.text
+
+
+def test_prefix_in_a_rejected_vlan_is_written_without_it(netbox, fake_netbox):
+    fake_netbox.rejections["vlans"] = lambda data: {"name": ["bad"]}
+
+    with pytest.raises(WriteIncompleteError):
+        netbox.database_write(Database(
+            "input",
+            vlans={1: VLAN(1, 100)},
+            prefixes={1: Prefix(1, "10.0.0.0/24", vlan_id=1)},
+        ))
+
+    prefix, = fake_netbox.all("prefixes")
+    assert prefix["vlan"] is None
+
+
+def test_rejections_are_counted_across_types(netbox, fake_netbox):
+    fake_netbox.rejections["prefixes"] = reject_prefix("10.1.0.0/24")
+    fake_netbox.rejections["ip-addresses"] = lambda data: {"address": ["no"]}
+
+    with pytest.raises(WriteIncompleteError) as exc:
+        netbox.database_write(sample_database())
+
+    assert exc.value.rejected == 3
+    assert "3 object(s) were rejected" in str(exc.value)
+
+
+def test_other_write_errors_stop_the_write(netbox, fake_netbox, http):
+    '''
+    Errors other than a rejection (e.g. a server error) aren't specific
+    to one object, so they stop the write.
+    '''
+
+    http.respond_with(200, {"results": []})
+    http.respond_with(500, {"detail": "Server Error"})
+
+    with pytest.raises(APIWriteError, match="unhandled error code"):
+        netbox.database_write(sample_database())
+
+    assert not fake_netbox.all("vlans") and not fake_netbox.all("prefixes")
+
+
+def test_rejection_count_is_reset(netbox, fake_netbox):
+    fake_netbox.rejections["prefixes"] = reject_prefix("10.1.0.0/24")
+    with pytest.raises(WriteIncompleteError):
+        netbox.database_write(sample_database())
+
+    del fake_netbox.rejections["prefixes"]
+    netbox.database_write(sample_database())
 
 
 #

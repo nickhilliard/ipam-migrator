@@ -46,6 +46,13 @@ from ipam_migrator.exception import APIGetError
 from ipam_migrator.exception import APIReadError
 from ipam_migrator.exception import APIWriteError
 from ipam_migrator.exception import AuthMethodUnsupportedError
+from ipam_migrator.exception import WriteIncompleteError
+
+
+# NetBox's validation of IP address DNS names (DNSValidator in
+# netbox/ipam/validators.py), and the length of the field.
+DNS_NAME_RE = re.compile(r"^([0-9A-Za-z_-]+|\*)(\.[0-9A-Za-z_-]+)*\.?$")
+DNS_NAME_MAX_LENGTH = 255
 
 
 class HTTPTokenAuth(requests.auth.AuthBase):
@@ -96,7 +103,7 @@ class NetBox(BaseBackend):
     '''
 
 
-    # pylint: disable=too-many-public-methods
+    # pylint: disable=too-many-public-methods,too-many-instance-attributes
 
 
     # pylint: disable=too-many-arguments,too-many-positional-arguments
@@ -137,6 +144,9 @@ class NetBox(BaseBackend):
 
         self.api_ssl_verify = api_ssl_verify
         self.api_ssl_cert = api_ssl_cert
+
+        # Runtime fields.
+        self.rejected = 0
         if not self.api_ssl_verify:
             # Try to uppress urllib3's InsecureRequestWarning.
             # disable_warnings is not available on all urllib3 versions.
@@ -425,9 +435,17 @@ class NetBox(BaseBackend):
     def database_write(self, database):
         '''
         Write a Database object to the API backend.
+
+        Objects NetBox rejects (HTTP 400, e.g. invalid data) are logged
+        and skipped, and the rest are still written; then
+        WriteIncompleteError is raised. Objects referring to a rejected
+        object are handled like other missing references. Other errors
+        stop the write.
         '''
 
         # pylint: disable=unused-variable
+
+        self.rejected = 0
 
         if database.vlan_groups:
             vlan_groups_old = database.vlan_groups
@@ -475,6 +493,26 @@ class NetBox(BaseBackend):
             ip_addresses_old = {}
             ip_addresses_new = {}
             ip_addresses_old_to_new = {}
+
+        if self.rejected:
+            raise WriteIncompleteError(self.rejected)
+
+
+    def obj_write_or_reject(self, obj, *args):
+        '''
+        Write the given input object with obj_write(*args), and return
+        the new object. If NetBox rejects it (HTTP 400), log the error,
+        count it, and return None. Other errors are raised.
+        '''
+
+        try:
+            return self.obj_write(*args)
+        except APIWriteError as err:
+            if err.api_code != 400:
+                raise
+            self.logger.error("NetBox rejected {}: {}".format(obj, err.api_message))
+            self.rejected += 1
+            return None
 
 
     # pylint: disable=too-many-arguments
@@ -560,6 +598,7 @@ class NetBox(BaseBackend):
         self.logger.info("Writing VRFs...")
 
         count = 0
+        rejected = 0
 
         vrfs_new = dict()
         vrfs_old_to_new = dict()
@@ -589,7 +628,8 @@ class NetBox(BaseBackend):
                 search_params = {"name": name}
                 match_func = self.vrf_no_rd_matcher(name)
 
-            new_vrf = self.obj_write(
+            new_vrf = self.obj_write_or_reject(
+                vrf,
                 "vrfs",
                 search_params,
                 {
@@ -602,13 +642,16 @@ class NetBox(BaseBackend):
                 self.vrf_get,
                 match_func,
             )
+            if new_vrf is None:
+                rejected += 1
+                continue
 
             vrfs_new[new_vrf.id_get()] = new_vrf
             vrfs_old_to_new[vrf.id_get()] = new_vrf.id_get()
 
             count += 1
 
-        self.logger.info("Wrote {} VRFs.".format(count))
+        self.written_log("VRFs", count, 0, rejected)
 
         return (vrfs_new, vrfs_old_to_new)
 
@@ -630,12 +673,17 @@ class NetBox(BaseBackend):
         return (None, False)
 
 
-    def written_log(self, obj_type, count, skipped):
+    def written_log(self, obj_type, count, skipped, rejected=0):
         '''
-        Log how many objects of a type were written, and skipped.
+        Log how many objects of a type were written, skipped, and
+        rejected by NetBox.
         '''
 
         self.logger.info("Wrote {} {}.".format(count, obj_type))
+        if rejected:
+            self.logger.error(
+                "NetBox rejected {} {}, see the errors above.".format(rejected, obj_type),
+            )
         if skipped:
             self.logger.warning(
                 "Skipped {} {} with missing references, see the warnings above.".format(
@@ -675,6 +723,32 @@ class NetBox(BaseBackend):
         return str(interface)
 
 
+    def ip_address_dns_name_comments(self, ip_address):
+        '''
+        The DNS name and comments to write to NetBox for an IPAddress:
+        its hostname, and its note.
+
+        phpIPAM's hostname is free text, and NetBox only accepts a valid
+        DNS name. A hostname NetBox wouldn't accept is added to the
+        comments ("Hostname: ..."), with a warning, and the DNS name is
+        left empty, so that the address is still written.
+        '''
+
+        hostname = ip_address.hostname.strip() if ip_address.hostname else ''
+        comments = ip_address.note if ip_address.note else ''
+
+        if not hostname or \
+           (len(hostname) <= DNS_NAME_MAX_LENGTH and DNS_NAME_RE.match(hostname)):
+            return (hostname, comments)
+
+        self.logger.warning(
+            "{} has hostname '{}', which isn't a valid DNS name: "
+            "writing it to the comments instead".format(ip_address, hostname),
+        )
+        hostname_comment = "Hostname: {}".format(hostname)
+        return ('', "{}\n\n{}".format(comments, hostname_comment) if comments else hostname_comment)
+
+
     @staticmethod
     def vrf_rd_matcher(rd):
         '''
@@ -701,6 +775,7 @@ class NetBox(BaseBackend):
         self.logger.info("Writing VLAN groups...")
 
         count = 0
+        rejected = 0
 
         vlan_groups_new = dict()
         vlan_groups_old_to_new = dict()
@@ -715,7 +790,8 @@ class NetBox(BaseBackend):
                 slug = "{}-{}".format(slug[:90], vlan_group.id_get())
             slugs.add(slug)
 
-            new_vlan_group = self.obj_write(
+            new_vlan_group = self.obj_write_or_reject(
+                vlan_group,
                 "vlan-groups",
                 {"slug": slug},
                 {
@@ -726,13 +802,16 @@ class NetBox(BaseBackend):
                 self.vlan_group_get,
                 lambda obj, slug=slug: obj["slug"] == slug,
             )
+            if new_vlan_group is None:
+                rejected += 1
+                continue
 
             vlan_groups_new[new_vlan_group.id_get()] = new_vlan_group
             vlan_groups_old_to_new[vlan_group.id_get()] = new_vlan_group.id_get()
 
             count += 1
 
-        self.logger.info("Wrote {} VLAN groups.".format(count))
+        self.written_log("VLAN groups", count, 0, rejected)
 
         return (vlan_groups_new, vlan_groups_old_to_new)
 
@@ -750,6 +829,7 @@ class NetBox(BaseBackend):
 
         count = 0
         skipped = 0
+        rejected = 0
 
         vlans_new = dict()
         vlans_old_to_new = dict()
@@ -767,7 +847,8 @@ class NetBox(BaseBackend):
                 skipped += 1
                 continue
 
-            new_vlan = self.obj_write(
+            new_vlan = self.obj_write_or_reject(
+                vlan,
                 "vlans",
                 {"vid": vlan.vid, "group_id": self.search_id(group_id)},
                 {
@@ -783,18 +864,21 @@ class NetBox(BaseBackend):
                     NetBox.object_id_get(obj, "group") == group_id
                 ),
             )
+            if new_vlan is None:
+                rejected += 1
+                continue
 
             vlans_new[new_vlan.id_get()] = new_vlan
             vlans_old_to_new[vlan.id_get()] = new_vlan.id_get()
 
             count += 1
 
-        self.written_log("VLANs", count, skipped)
+        self.written_log("VLANs", count, skipped, rejected)
 
         return (vlans_new, vlans_old_to_new)
 
 
-    # pylint: disable=unused-argument
+    # pylint: disable=unused-argument,too-many-locals
     def prefixes_write(self,
                        prefixes,
                        vlans_new, vlans_old_to_new,
@@ -809,6 +893,7 @@ class NetBox(BaseBackend):
 
         count = 0
         skipped = 0
+        rejected = 0
 
         prefixes_new = dict()
         prefixes_old_to_new = dict()
@@ -833,7 +918,8 @@ class NetBox(BaseBackend):
                     ),
                 )
 
-            new_prefix = self.obj_write(
+            new_prefix = self.obj_write_or_reject(
+                prefix,
                 "prefixes",
                 {"prefix": str(prefix.prefix), "vrf_id": self.search_id(vrf_id)},
                 {
@@ -850,17 +936,21 @@ class NetBox(BaseBackend):
                     NetBox.object_id_get(obj, "vrf") == vrf_id
                 ),
             )
+            if new_prefix is None:
+                rejected += 1
+                continue
 
             prefixes_new[new_prefix.id_get()] = new_prefix
             prefixes_old_to_new[prefix.id_get()] = new_prefix.id_get()
 
             count += 1
 
-        self.written_log("prefixes", count, skipped)
+        self.written_log("prefixes", count, skipped, rejected)
 
         return (prefixes_new, prefixes_old_to_new)
 
 
+    # pylint: disable=too-many-locals
     def ip_addresses_write(self,
                            ip_addresses,
                            vrfs_new, vrfs_old_to_new):
@@ -874,6 +964,7 @@ class NetBox(BaseBackend):
 
         count = 0
         skipped = 0
+        rejected = 0
 
         ip_addresses_new = dict()
         ip_addresses_old_to_new = dict()
@@ -890,15 +981,18 @@ class NetBox(BaseBackend):
                 skipped += 1
                 continue
 
-            new_ip_address = self.obj_write(
+            dns_name, comments = self.ip_address_dns_name_comments(ip_address)
+
+            new_ip_address = self.obj_write_or_reject(
+                ip_address,
                 "ip-addresses",
                 {"address": str(ip_address.address), "vrf_id": self.search_id(vrf_id)},
                 {
                     "description": ip_address.description if ip_address.description else '',
                     "address": self.ip_address_netbox_address(ip_address),
                     "custom_fields": ip_address.custom_fields,
-                    "dns_name": ip_address.hostname if ip_address.hostname else '',
-                    "comments": ip_address.note if ip_address.note else '',
+                    "dns_name": dns_name,
+                    "comments": comments,
                     "vrf": vrf_id,
                     "status": "active",
                 },
@@ -908,13 +1002,16 @@ class NetBox(BaseBackend):
                     NetBox.object_id_get(obj, "vrf") == vrf_id
                 ),
             )
+            if new_ip_address is None:
+                rejected += 1
+                continue
 
             ip_addresses_new[new_ip_address.id_get()] = new_ip_address
             ip_addresses_old_to_new[ip_address.id_get()] = new_ip_address.id_get()
 
             count += 1
 
-        self.written_log("IP addresses", count, skipped)
+        self.written_log("IP addresses", count, skipped, rejected)
 
         return (ip_addresses_new, ip_addresses_old_to_new)
 

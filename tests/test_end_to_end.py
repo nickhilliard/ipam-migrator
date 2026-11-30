@@ -215,6 +215,45 @@ def test_migration_without_vrfs_or_vlans(migrate, fake_phpipam, fake_netbox, vrf
     assert [ip["address"] for ip in fake_netbox.all("ip-addresses")] == ["10.0.0.5/24"]
 
 
+def test_migration_with_a_rejected_object(monkeypatch, endpoint_args, phpipam_data,
+                                          fake_netbox, caplog):
+    '''
+    An object NetBox rejects is skipped, the rest is migrated, and the
+    migration fails (exit status 1).
+    '''
+
+    # pylint: disable=unused-argument
+    fake_netbox.rejections["prefixes"] = \
+        lambda data: {"prefix": ["not today"]} if data["prefix"] == "10.1.0.0/24" else None
+    monkeypatch.setattr(sys, "argv", [
+        "ipam-migrator", *endpoint_args["input"], *endpoint_args["output"],
+    ])
+
+    with caplog.at_level(logging.INFO):
+        assert ipam_migrator.main() == 1
+
+    assert sorted(p["prefix"] for p in fake_netbox.all("prefixes")) == \
+        ["10.0.0.0/24", "2001:db8::/64"]
+    assert len(fake_netbox.all("ip-addresses")) == 3
+    assert "1 object(s) were rejected and not written" in caplog.text
+
+
+def test_migration_with_invalid_hostname(migrate, fake_phpipam, fake_netbox):
+    fake_phpipam.add_vrf(1, "65000:1")
+    fake_phpipam.add_vlan(1, 100)
+    fake_phpipam.add_section(1)
+    fake_phpipam.add_subnet(10, 1, "10.0.0.0", 24)
+    fake_phpipam.add_address(100, 10, "10.0.0.5", hostname="John's laptop")
+    fake_phpipam.add_address(101, 10, "10.0.0.6", hostname="web1.example.com")
+
+    migrate()
+
+    names = {ip["address"]: (ip["dns_name"], ip["comments"])
+             for ip in fake_netbox.all("ip-addresses")}
+    assert names == {"10.0.0.5/24": ("", "Hostname: John's laptop"),
+                     "10.0.0.6/24": ("web1.example.com", "")}
+
+
 def test_migration_without_subnets(migrate, fake_phpipam, fake_netbox):
     '''
     Sections without subnets ("No subnets found") are not an error.

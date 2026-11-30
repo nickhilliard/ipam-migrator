@@ -135,3 +135,20 @@ class APIWriteError(IpamMigratorError):
         self.api_code = code
         self.api_message = message
         super().__init__("ERROR {}: {}".format(self.api_code, self.api_message))
+
+
+class WriteIncompleteError(IpamMigratorError):
+    '''
+    Exception for a database write that finished, but couldn't write
+    some objects, because the backend rejected them.
+    '''
+
+    def __init__(self, rejected):
+        '''
+        WriteIncompleteError initialisation method.
+        '''
+
+        self.rejected = rejected
+        super().__init__(
+            "{} object(s) were rejected and not written, see the errors above".format(rejected),
+        )

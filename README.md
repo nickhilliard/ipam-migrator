@@ -186,6 +186,10 @@ Without `--dry-run`, all data is read from the input and written to the output, 
 
 ipam-migrator exits with status 0 on success, and 1 if reading or writing failed (the error is logged). Invalid command line arguments exit with status 2.
 
+If NetBox rejects an object (e.g. because some of its data isn't valid in NetBox), the error is logged, the object is skipped, and the rest of the data is still written; ipam-migrator then exits with status 1. Objects in a skipped VRF or VLAN group are skipped too, and prefixes in a skipped VLAN are written without it. Once the cause is fixed, running ipam-migrator again updates the objects it already wrote and adds the missing ones.
+
+phpIPAM's hostname field is free text, but NetBox only accepts a valid DNS name as the DNS name of an address. An address whose hostname isn't one (e.g. `John's laptop`) is written without a DNS name, with `Hostname: ...` added to its comments, and a warning is logged.
+
 For input from phpIPAM, assuming that phpIPAM is installed at https://www.example.com/phpipam/, and the App ID configured in phpIPAM is set to be `ipamexport`, use:
   * `--input-type phpipam`
   * `--input-url https://www.example.com/phpipam/api/ipamexport/`
