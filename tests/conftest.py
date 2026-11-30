@@ -185,14 +185,15 @@ class FakePhpIPAM:
             return token_error
 
         if method == "GET":
+            if path == "vlans" and not self.bulk_get:
+                # phpIPAM before 1.3 can't list all VLANs: it reads "VLAN
+                # None".
+                return self._error(404, "Vlan not found")
             if path in self.errors:
                 return self._error(*self.errors[path])
             if path in self.routes:
                 return FakeResponse(200, {"code": 200, "success": True, "data": self.routes[path]})
             return self._error(404, self._not_found_message(path))
-
-        if method == "OPTIONS":
-            return self._options(path)
 
         return self._error(501, "Method not implemented")
 
@@ -236,18 +237,6 @@ class FakePhpIPAM:
         return FakeResponse(200, {"code": 200, "success": True, "data": {
             "token": token,
             "expires": expires.strftime("%Y-%m-%d %H:%M:%S"),
-        }})
-
-    def _options(self, path):
-        root_methods = ["OPTIONS", "GET"] if self.bulk_get else ["OPTIONS"]
-        return FakeResponse(200, {"code": 200, "success": True, "data": {
-            "controller": path,
-            "methods": [
-                {"href": "/api/app/{}/".format(path),
-                 "methods": [{"method": met} for met in root_methods]},
-                {"href": "/api/app/{}/{{id}}/".format(path),
-                 "methods": [{"method": met} for met in ("GET", "POST", "PATCH", "DELETE")]},
-            ],
         }})
 
     #

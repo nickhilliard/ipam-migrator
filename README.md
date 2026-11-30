@@ -113,9 +113,10 @@ These commands work the same in a GitHub workflow, e.g. with
 phpIPAM Configuration
 ---------------------
 
-ipam-migrator needs phpIPAM 1.3 or later. The phpIPAM API doesn't give its
-version, so ipam-migrator checks that the API can list all VLANs and VRFs
-(added in 1.3), and stops with an error before reading anything if it can't.
+ipam-migrator needs phpIPAM 1.3 or later, and is tested with phpIPAM 1.9.2.
+The phpIPAM API doesn't give its version, so ipam-migrator reads VLANs and
+VRFs first: listing all VLANs was added in phpIPAM 1.3, and if it fails
+that way, ipam-migrator stops with an error before reading anything else.
 
 1. Enable the phpIPAM API: Administration | phpIPAM settings | API = ON
 2. Enable pretty links: Administration | phpIPAM settings | Prettify links = Yes

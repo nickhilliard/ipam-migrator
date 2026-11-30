@@ -107,21 +107,6 @@ class APIGetError(IpamMigratorError):
         super().__init__("ERROR {}: {}".format(self.api_code, self.api_message))
 
 
-class APIOptionsError(IpamMigratorError):
-    '''
-    Exception for API OPTIONS method error.
-    '''
-
-    def __init__(self, code, message):
-        '''
-        APIOptionsError initialisation method.
-        '''
-
-        self.api_code = code
-        self.api_message = message
-        super().__init__("ERROR {}: {}".format(self.api_code, self.api_message))
-
-
 class APIReadError(IpamMigratorError):
     '''
     Exception for API general read method error.

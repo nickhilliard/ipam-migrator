@@ -39,7 +39,6 @@ from ipam_migrator.db.vlan_group import VLANGroup
 from ipam_migrator.db.vrf import VRF
 
 from ipam_migrator.exception import APIAuthError
-from ipam_migrator.exception import APIOptionsError
 from ipam_migrator.exception import APIReadError
 from ipam_migrator.exception import AuthMethodUnsupportedError
 from ipam_migrator.exception import UnsupportedVersionError
@@ -346,64 +345,6 @@ class PhpIPAM(BaseBackend):
         return obj["data"]
 
 
-    def api_version_check(self):
-        '''
-        Check that phpIPAM is version 1.3 or later, and raise
-        UnsupportedVersionError if not.
-
-        The phpIPAM API doesn't give its version, so this checks for
-        what ipam-migrator needs from 1.3: listing all VLANs and VRFs
-        (GET on the controllers).
-        '''
-
-        for controller in ("vlans", "vrfs"):
-            methods = self.api_controller_methods(controller).get((controller,), ())
-            if "GET" not in methods:
-                raise UnsupportedVersionError(
-                    "phpIPAM 1.3 or later is required: the API at '{endpoint}' can't list "
-                    "all {c} (no GET method for the '{c}' controller)".format(
-                        endpoint=self.api_endpoint, c=controller,
-                    ),
-                )
-
-
-    def api_controller_methods(self, *args):
-        '''
-        Read controller methods from the API backend.
-        See the comments for usage details.
-        '''
-
-        response = self.api_request("OPTIONS", *args)
-
-        if not response.text:
-            raise APIOptionsError(response.status_code, "(empty response)")
-
-        obj = response_json(response)
-
-        if not isinstance(obj, dict) or "success" not in obj:
-            raise APIOptionsError(response.status_code, response_error_text(response, obj))
-        if not obj["success"]:
-            raise APIOptionsError(obj["code"], obj["message"])
-
-        # Create a dict which keys a command tuple with its available methods.
-        #
-        # Example dict:
-        # {
-        #   # https://ipam.example.com/api/example/vlans
-        #   ("vlans",): ["OPTIONS", "GET"],
-        #   # https://ipam.example.com/api/example/vlans/{id}
-        #   ("vlans", "{id}"): ["GET", "POST", "PATCH", "DELETE"],
-        # }
-        command_methods = {}
-        for href_methods in obj["data"]["methods"]:
-            href = href_methods["href"]
-            command = tuple(href.strip("/").split("/"))[2:]
-            methods = href_methods["methods"]
-            command_methods[command] = [met["method"] for met in methods]
-
-        return command_methods
-
-
     #
     ##
     #
@@ -418,7 +359,13 @@ class PhpIPAM(BaseBackend):
         Read a Database object from the API backend.
         '''
 
-        self.api_version_check()
+        # L2 domains are read with VLANs, as a VID is only unique within
+        # its L2 domain. VLANs and VRFs are read first: listing all VLANs
+        # fails on phpIPAM before 1.3, which isn't supported, so this
+        # fails before reading every subnet and address.
+        vlan_groups = self.vlan_groups_read() if read_vlans else None
+        vlans = self.vlans_read(vlan_groups) if read_vlans else None
+        vrfs = self.vrfs_read() if read_vrfs else None
 
         # Read sections, needed for getting prefixes and IP addresses.
         sections = self.sections_read() if read_prefixes or read_ip_addresses else None
@@ -434,12 +381,6 @@ class PhpIPAM(BaseBackend):
             ip_addresses = self.ip_addresses_read_from_prefixes(prefixes)
         else:
             ip_addresses = None
-
-        # L2 domains are read with VLANs, as a VID is only unique within
-        # its L2 domain.
-        vlan_groups = self.vlan_groups_read() if read_vlans else None
-        vlans = self.vlans_read(vlan_groups) if read_vlans else None
-        vrfs = self.vrfs_read() if read_vrfs else None
 
         return Database(
             self.name,
@@ -600,7 +541,19 @@ class PhpIPAM(BaseBackend):
         self.logger.info("Searching for VLANs...")
 
 
-        for data in self.api_read_list("vlans"):
+        try:
+            vlans_data = self.api_read_list("vlans")
+        except APIReadError as err:
+            # phpIPAM before 1.3 can't list all VLANs: it takes the
+            # request as one for a VLAN without an ID.
+            if err.api_message == "Vlan not found":
+                raise UnsupportedVersionError(
+                    "phpIPAM 1.3 or later is required: the API at '{}' can't list all VLANs "
+                    "({})".format(self.api_endpoint, err),
+                ) from err
+            raise
+
+        for data in vlans_data:
             i = data["id"]
             vlans[i] = self.vlan_get(data, vlan_groups)
             self.logger.debug("found {}".format(vlans[i]))

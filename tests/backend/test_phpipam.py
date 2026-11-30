@@ -34,7 +34,6 @@ import logging
 import pytest
 
 from ipam_migrator.backend.phpipam import PhpIPAM
-from ipam_migrator.exception import APIOptionsError
 from ipam_migrator.exception import APIAuthError
 from ipam_migrator.exception import APIReadError
 from ipam_migrator.exception import AuthMethodUnsupportedError
@@ -87,15 +86,6 @@ def test_server_time_zone_does_not_matter(phpipam, fake_phpipam, utc_offset):
     fake_phpipam.clock = datetime.timedelta(hours=2)
     for _ in range(3):
         phpipam.api_read("sections")
-    assert fake_phpipam.logins == 2
-
-
-def test_expired_token_is_renewed_for_options(phpipam, fake_phpipam):
-    fake_phpipam.add_section(1)
-    phpipam.api_read("sections")
-    fake_phpipam.clock = datetime.timedelta(hours=7)
-
-    assert ("vlans",) in phpipam.api_controller_methods("vlans")
     assert fake_phpipam.logins == 2
 
 
@@ -350,39 +340,41 @@ def test_vrfs_bulk_get(phpipam, fake_phpipam):
 #
 
 
-def test_version_check_passes(phpipam, fake_phpipam, http):
-    # pylint: disable=unused-argument
-    phpipam.api_version_check()
+def test_vlans_and_vrfs_are_read_first(phpipam, fake_phpipam, http):
+    '''
+    Listing all VLANs fails on phpIPAM before 1.3, so it is done first.
+    '''
 
-    assert [(method, url.rsplit("/api/app/", 1)[1]) for method, url, _ in http.calls] == \
-        [("POST", "user/"), ("OPTIONS", "vlans/"), ("OPTIONS", "vrfs/")]
+    # pylint: disable=unused-argument
+    fake_phpipam.add_section(1)
+    phpipam.database_read()
+
+    assert [url.rsplit("/api/app/", 1)[1] for method, url, _ in http.calls if method == "GET"] \
+        == ["l2domains/", "vlans/", "vrfs/", "sections/", "sections/1/subnets/"]
 
 
 def test_phpipam_before_1_3_is_rejected(phpipam, fake_phpipam, http):
     '''
-    phpIPAM before 1.3 can't list all VLANs and VRFs. The read fails
-    before reading anything.
+    phpIPAM before 1.3 can't list all VLANs: it answers "Vlan not found".
+    The read fails before reading sections, subnets and addresses.
     '''
 
     fake_phpipam.bulk_get = False
     fake_phpipam.add_section(1)
 
-    with pytest.raises(UnsupportedVersionError, match="phpIPAM 1.3 or later is required"):
+    with pytest.raises(UnsupportedVersionError, match="phpIPAM 1.3 or later is required: .* "
+                                                      "can't list all VLANs .ERROR 404: Vlan "
+                                                      "not found"):
         phpipam.database_read()
 
-    assert not http.methods("GET")
+    assert not [call for call in http.methods("GET") if "sections" in call[1]]
 
 
-def test_version_check_without_controller(phpipam, http):
-    '''
-    An OPTIONS response that doesn't list the controller itself.
-    '''
+def test_other_vlan_read_errors_are_not_version_errors(phpipam, fake_phpipam):
+    fake_phpipam.errors["vlans"] = (500, "database is on fire")
 
-    phpipam.api_authenticate()
-    http.respond_with(200, {"code": 200, "success": True, "data": {"methods": []}})
-
-    with pytest.raises(UnsupportedVersionError, match="can't list all vlans"):
-        phpipam.api_version_check()
+    with pytest.raises(APIReadError, match="database is on fire"):
+        phpipam.vlans_read()
 
 
 #
@@ -579,12 +571,11 @@ def test_tls_files_are_passed_on(logger, fake_phpipam, http):
     fake_phpipam.add_section(1)
     backend = PhpIPAM(logger, "input", "https://phpipam.test/api/app", "login",
                       ["apiuser", "s3cret"], "/etc/ca.pem", api_ssl_cert="/etc/client.pem")
-    fake_phpipam.bulk_get = True
 
     backend.api_read("sections")
-    backend.api_controller_methods("vlans")
+    backend.api_read("sections")
 
-    assert [call[0] for call in http.calls] == ["POST", "GET", "OPTIONS"]
+    assert [call[0] for call in http.calls] == ["POST", "GET", "GET"]
     assert all(call[2]["verify"] == "/etc/ca.pem" for call in http.calls)
     assert all(call[2]["cert"] == "/etc/client.pem" for call in http.calls)
 
@@ -608,7 +599,7 @@ def test_one_session_with_timeout(phpipam, fake_phpipam, http):
 
     phpipam.database_read(read_ip_addresses=False, read_prefixes=False, read_vrfs=False)
 
-    assert [call[0] for call in http.calls] == ["POST", "OPTIONS", "OPTIONS", "GET", "GET"]
+    assert [call[0] for call in http.calls] == ["POST", "GET", "GET"]
     assert all(session is phpipam.session for session in http.sessions)
     assert all(call[2]["timeout"] == 60 for call in http.calls)
 
@@ -684,14 +675,6 @@ def test_read_html_error(phpipam, http):
         phpipam.api_read("sections")
 
     assert str(exc.value) == "ERROR 502: response isn't JSON: 502 Bad Gateway 502 Bad Gateway nginx"
-
-
-def test_options_html_error(phpipam, http):
-    phpipam.api_authenticate()
-    http.respond_with(500, text="<h1>Internal Server Error</h1>")
-
-    with pytest.raises(APIOptionsError, match="ERROR 500: response isn't JSON: Internal Server"):
-        phpipam.api_controller_methods("vlans")
 
 
 def test_html_403_renews_the_token(phpipam, fake_phpipam, http):
