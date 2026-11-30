@@ -152,3 +152,9 @@ class WriteIncompleteError(IpamMigratorError):
         super().__init__(
             "{} object(s) were rejected and not written, see the errors above".format(rejected),
         )
+
+
+class UnsupportedVersionError(IpamMigratorError):
+    '''
+    Exception for a version of an API backend that isn't supported.
+    '''

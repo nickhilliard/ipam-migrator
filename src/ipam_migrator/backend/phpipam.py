@@ -39,6 +39,7 @@ from ipam_migrator.db.vrf import VRF
 from ipam_migrator.exception import APIOptionsError
 from ipam_migrator.exception import APIReadError
 from ipam_migrator.exception import AuthMethodUnsupportedError
+from ipam_migrator.exception import UnsupportedVersionError
 
 
 def phpipam_bool(value):
@@ -325,6 +326,27 @@ class PhpIPAM(BaseBackend):
         return obj["data"]
 
 
+    def api_version_check(self):
+        '''
+        Check that phpIPAM is version 1.3 or later, and raise
+        UnsupportedVersionError if not.
+
+        The phpIPAM API doesn't give its version, so this checks for
+        what ipam-migrator needs from 1.3: listing all VLANs and VRFs
+        (GET on the controllers).
+        '''
+
+        for controller in ("vlans", "vrfs"):
+            methods = self.api_controller_methods(controller).get((controller,), ())
+            if "GET" not in methods:
+                raise UnsupportedVersionError(
+                    "phpIPAM 1.3 or later is required: the API at '{endpoint}' can't list "
+                    "all {c} (no GET method for the '{c}' controller)".format(
+                        endpoint=self.api_endpoint, c=controller,
+                    ),
+                )
+
+
     def api_controller_methods(self, *args):
         '''
         Read controller methods from the API backend.
@@ -355,7 +377,7 @@ class PhpIPAM(BaseBackend):
             href = href_methods["href"]
             command = tuple(href.strip("/").split("/"))[2:]
             methods = href_methods["methods"]
-            command_methods[command] = (met["method"] for met in methods)
+            command_methods[command] = [met["method"] for met in methods]
 
         return command_methods
 
@@ -381,6 +403,8 @@ class PhpIPAM(BaseBackend):
         '''
         Read a Database object from the API backend.
         '''
+
+        self.api_version_check()
 
         # Read sections, needed for getting prefixes and IP addresses.
         sections = self.sections_read() if read_prefixes or read_ip_addresses else None
@@ -552,30 +576,10 @@ class PhpIPAM(BaseBackend):
         self.logger.info("Searching for VLANs...")
 
 
-        # GET command for the VLANs controller is not supported in phpIPAM
-        # versions older than 1.3. It's much faster, though, so use it if
-        # it's available.
-        if "GET" in self.api_controller_methods("vlans")[("vlans",)]:
-            for data in self.api_read_list("vlans"):
-                i = data["id"]
-                vlans[i] = self.vlan_get(data, vlan_groups)
-                self.logger.debug("found {}".format(vlans[i]))
-
-        else:
-            self.logger.info(
-                "NOTE: 'vlans' controller root 'GET' method not supported by API endpoint, "
-                "using iterative path (consider upgrading to phpIPAM 1.3+)",
-            )
-
-            for i in range(1, 4095):
-                try:
-                    vlans[i] = self.vlan_get(self.api_read("vlans", i), vlan_groups)
-                    self.logger.debug("found {}".format(vlans[i]))
-                except APIReadError as err:
-                    if err.api_message == "Vlan not found":
-                        continue
-                    else:
-                        raise
+        for data in self.api_read_list("vlans"):
+            i = data["id"]
+            vlans[i] = self.vlan_get(data, vlan_groups)
+            self.logger.debug("found {}".format(vlans[i]))
 
         self.logger.info("Found {} VLANs.".format(len(vlans)))
 
@@ -590,32 +594,10 @@ class PhpIPAM(BaseBackend):
 
         self.logger.info("Searching for VRFs...")
 
-        # GET command for the VRF controller is not supported in phpIPAM
-        # versions older than 1.3. It's much faster, though, so use it if
-        # it's available.
-        if "GET" in self.api_controller_methods("vrfs")[("vrfs",)]:
-            for data in self.api_read_list("vrfs"):
-                i = data["id"]
-                vrfs[i] = self.vrf_get(data)
-                self.logger.debug("found {}".format(vrfs[i]))
-
-        else:
-            # TODO: raise exception if GET not available, as it is not possible to iterate to 2^32 RDs
-            self.logger.info(
-                "NOTE: 'vrfs' controller root 'GET' method not supported by API endpoint, "
-                "using iterative path (consider upgrading to phpIPAM 1.3+)",
-            )
-
-            for i in range(1, 4095):
-                try:
-                    vrfs[i] = self.vrf_get(self.api_read("vrfs", i))
-                    self.logger.debug("found {}".format(vrfs[i]))
-                except APIReadError as err:
-                    # The message differs between phpIPAM versions.
-                    if err.api_message in ("Invalid VRF id", "VRF not found"):
-                        continue
-                    else:
-                        raise
+        for data in self.api_read_list("vrfs"):
+            i = data["id"]
+            vrfs[i] = self.vrf_get(data)
+            self.logger.debug("found {}".format(vrfs[i]))
 
         self.logger.info("Found {} VRFS.".format(len(vrfs)))
 

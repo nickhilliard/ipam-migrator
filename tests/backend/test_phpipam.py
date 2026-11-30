@@ -36,6 +36,7 @@ import pytest
 from ipam_migrator.backend.phpipam import PhpIPAM
 from ipam_migrator.exception import APIReadError
 from ipam_migrator.exception import AuthMethodUnsupportedError
+from ipam_migrator.exception import UnsupportedVersionError
 
 
 #
@@ -258,7 +259,8 @@ def test_database_read_can_skip_object_types(phpipam, fake_phpipam, http):
 
     assert [vlan.vid for vlan in database.vlans.values()] == [100]
     assert database.prefixes == {} and database.vrfs == {}
-    assert not any("sections" in url or "vrfs" in url for _, url, _ in http.calls)
+    assert not any(method == "GET" and ("sections" in url or "vrfs" in url)
+                   for method, url, _ in http.calls)
 
 
 #
@@ -277,21 +279,6 @@ def test_vlans_bulk_get(phpipam, fake_phpipam, http):
     assert len(http.methods("GET")) == 1
 
 
-def test_vlans_iterative_fallback(phpipam, fake_phpipam, http):
-    '''
-    phpIPAM before 1.3 can't list VLANs, so each VLAN ID is read in turn.
-    '''
-
-    fake_phpipam.bulk_get = False
-    fake_phpipam.add_vlan(1, 100)
-    fake_phpipam.add_vlan(4094, 300)
-
-    vlans = phpipam.vlans_read()
-
-    assert sorted(vlan.vid for vlan in vlans.values()) == [100, 300]
-    assert len(http.methods("GET")) == 4094
-
-
 def test_vrfs_bulk_get(phpipam, fake_phpipam):
     fake_phpipam.add_vrf(1, "65000:1", name="red")
     fake_phpipam.add_vrf(2, "65000:2", name="blue")
@@ -302,21 +289,44 @@ def test_vrfs_bulk_get(phpipam, fake_phpipam):
         [("65000:1", "red"), ("65000:2", "blue")]
 
 
-def test_vrfs_iterative_fallback(phpipam, fake_phpipam):
+#
+# phpIPAM version
+#
+
+
+def test_version_check_passes(phpipam, fake_phpipam, http):
+    # pylint: disable=unused-argument
+    phpipam.api_version_check()
+
+    assert [(method, url.rsplit("/api/app/", 1)[1]) for method, url, _ in http.calls] == \
+        [("POST", "user/"), ("OPTIONS", "vlans/"), ("OPTIONS", "vrfs/")]
+
+
+def test_phpipam_before_1_3_is_rejected(phpipam, fake_phpipam, http):
+    '''
+    phpIPAM before 1.3 can't list all VLANs and VRFs. The read fails
+    before reading anything.
+    '''
+
     fake_phpipam.bulk_get = False
-    fake_phpipam.add_vrf(3, "65000:3")
+    fake_phpipam.add_section(1)
 
-    vrfs = phpipam.vrfs_read()
+    with pytest.raises(UnsupportedVersionError, match="phpIPAM 1.3 or later is required"):
+        phpipam.database_read()
 
-    assert [vrf.rd for vrf in vrfs.values()] == ["65000:3"]
+    assert not http.methods("GET")
 
 
-def test_iterative_fallback_raises_other_errors(phpipam, fake_phpipam):
-    fake_phpipam.bulk_get = False
-    fake_phpipam.errors["vlans/7"] = (500, "boom")
+def test_version_check_without_controller(phpipam, http):
+    '''
+    An OPTIONS response that doesn't list the controller itself.
+    '''
 
-    with pytest.raises(APIReadError, match="boom"):
-        phpipam.vlans_read()
+    phpipam.api_authenticate()
+    http.respond_with(200, {"code": 200, "success": True, "data": {"methods": []}})
+
+    with pytest.raises(UnsupportedVersionError, match="can't list all vlans"):
+        phpipam.api_version_check()
 
 
 #
@@ -542,7 +552,7 @@ def test_one_session_with_timeout(phpipam, fake_phpipam, http):
 
     phpipam.database_read(read_ip_addresses=False, read_prefixes=False, read_vrfs=False)
 
-    assert [call[0] for call in http.calls] == ["POST", "GET", "OPTIONS", "GET"]
+    assert [call[0] for call in http.calls] == ["POST", "OPTIONS", "OPTIONS", "GET", "GET"]
     assert all(session is phpipam.session for session in http.sessions)
     assert all(call[2]["timeout"] == 60 for call in http.calls)
 
@@ -591,18 +601,3 @@ def test_other_list_errors_are_raised(phpipam, fake_phpipam, controller):
 
     with pytest.raises(APIReadError, match="database is on fire"):
         getattr(phpipam, "{}_read".format(controller))()
-
-
-@pytest.mark.parametrize("message", ["VRF not found", "Invalid VRF id"])
-def test_vrfs_iterative_fallback_not_found_messages(phpipam, fake_phpipam, message):
-    '''
-    phpIPAM versions differ in the message for a VRF ID that doesn't exist.
-    '''
-
-    fake_phpipam.bulk_get = False
-    fake_phpipam.add_vrf(5, "65000:5")
-    for i in range(1, 4095):
-        if i != 5:
-            fake_phpipam.errors["vrfs/{}".format(i)] = (404, message)
-
-    assert [vrf.rd for vrf in phpipam.vrfs_read().values()] == ["65000:5"]

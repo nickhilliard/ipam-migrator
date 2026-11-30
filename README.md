@@ -11,6 +11,7 @@ Prerequisites
 
 * **Python**, version **3.9** or later (tested on 3.12), including the `venv`
   module (on Debian/Ubuntu: `apt install python3-venv`)
+* **phpIPAM**, version **1.3** or later, to read from
 
 ipam-migrator is a standard Python package (configured entirely in
 `pyproject.toml`), so its runtime dependency (**requests**) and build
@@ -111,6 +112,10 @@ These commands work the same in a GitHub workflow, e.g. with
 
 phpIPAM Configuration
 ---------------------
+
+ipam-migrator needs phpIPAM 1.3 or later. The phpIPAM API doesn't give its
+version, so ipam-migrator checks that the API can list all VLANs and VRFs
+(added in 1.3), and stops with an error before reading anything if it can't.
 
 1. Enable the phpIPAM API: Administration | phpIPAM settings | API = ON
 2. Enable pretty links: Administration | phpIPAM settings | Prettify links = Yes
