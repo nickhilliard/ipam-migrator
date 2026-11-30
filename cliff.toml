@@ -1,0 +1,105 @@
+# git-cliff configuration: generates CHANGELOG.md from the git history.
+# https://git-cliff.org/docs/configuration
+#
+# The changelog follows the Keep a Changelog format
+# (https://keepachangelog.com/en/1.1.0/), and versions are git tags
+# named vX.Y.Z (https://semver.org/).
+#
+# Regenerate the whole changelog:
+#     git cliff -o CHANGELOG.md
+# Release version X.Y.Z (the unreleased changes become that version):
+#     git cliff --tag vX.Y.Z -o CHANGELOG.md
+#
+# Commits are grouped by the first word of their subject (see
+# commit_parsers below). A commit can choose its group, or be left out,
+# with a trailer in its message, e.g.:
+#     Changelog: fixed
+#     Changelog: skip
+
+[changelog]
+header = """
+# Changelog
+
+All notable changes to ipam-migrator are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+This file is generated from the git history with [git-cliff](https://git-cliff.org/):
+don't edit it by hand, see `cliff.toml`.
+"""
+body = """
+{%- if version -%}
+## [{{ version | trim_start_matches(pat="v") }}] - {{ timestamp | date(format="%Y-%m-%d") }}
+{%- else -%}
+## [Unreleased]
+{%- endif %}
+{% if version == "v0.1.0" %}
+First release packaged with `pyproject.toml`. Changes before it (2017-2025)
+aren't listed here: see the git history.
+{% else -%}
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | striptags | trim }}
+
+{% for commit in commits -%}
+- {{ commit.message | split(pat="\n") | first | trim }}
+{% endfor -%}
+{% endfor -%}
+{% endif %}
+"""
+footer = """
+{% for release in releases -%}
+{% if not loop.first %}
+{% endif -%}
+{% if release.version -%}
+[{{ release.version | trim_start_matches(pat="v") }}]: {% if release.previous and release.previous.version -%}
+https://github.com/nickhilliard/ipam-migrator/compare/{{ release.previous.version }}...{{ release.version }}
+{%- else -%}
+https://github.com/nickhilliard/ipam-migrator/releases/tag/{{ release.version }}
+{%- endif -%}
+{%- elif release.previous and release.previous.version -%}
+[Unreleased]: https://github.com/nickhilliard/ipam-migrator/compare/{{ release.previous.version }}...HEAD
+{%- else -%}
+[Unreleased]: https://github.com/nickhilliard/ipam-migrator/commits/HEAD
+{%- endif -%}
+{% endfor -%}"""
+trim = false
+
+[git]
+# Commit subjects are plain sentences, not Conventional Commits.
+conventional_commits = false
+filter_unconventional = false
+split_commits = false
+tag_pattern = "v[0-9]+\\.[0-9]+\\.[0-9]+"
+sort_commits = "oldest"
+filter_commits = false
+
+commit_preprocessors = [
+  # Mark the change of command line arguments as breaking.
+  { pattern = "^Replace the endpoint arguments with long options", replace = "**Breaking:** Replace the endpoint arguments with long options (see the README)" },
+]
+
+# Groups are the Keep a Changelog sections. The first parser that
+# matches decides; the <!-- n --> prefixes order the sections, and are
+# removed from the headings.
+commit_parsers = [
+  # A "Changelog:" trailer in the message chooses the group.
+  { message = "(?im)^changelog:\\s*skip\\s*$", skip = true },
+  { message = "(?im)^changelog:\\s*added\\s*$", group = "<!-- 0 -->Added" },
+  { message = "(?im)^changelog:\\s*changed\\s*$", group = "<!-- 1 -->Changed" },
+  { message = "(?im)^changelog:\\s*deprecated\\s*$", group = "<!-- 2 -->Deprecated" },
+  { message = "(?im)^changelog:\\s*removed\\s*$", group = "<!-- 3 -->Removed" },
+  { message = "(?im)^changelog:\\s*fixed\\s*$", group = "<!-- 4 -->Fixed" },
+  { message = "(?im)^changelog:\\s*security\\s*$", group = "<!-- 5 -->Security" },
+  # Release commits (see the README) aren't changes.
+  { message = "^Release [0-9]+\\.[0-9]+\\.[0-9]+(\n|$)", skip = true },
+  # Commits whose first word doesn't say what kind of change they are.
+  { message = "^Don't support reading from NetBox", group = "<!-- 3 -->Removed" },
+  { message = "^Add a changelog", group = "<!-- 0 -->Added" },
+  # Otherwise, the first word of the subject decides.
+  { message = "^(Add|Allow|Support|Implement|Introduce)\\b", group = "<!-- 0 -->Added" },
+  { message = "^(Deprecate)\\b", group = "<!-- 2 -->Deprecated" },
+  { message = "^(Remove|Drop)\\b", group = "<!-- 3 -->Removed" },
+  { message = "^(Fix|Handle|Don't|Keep|Put|Read|Renew|Exit|Correct|netbox:|phpipam:)", group = "<!-- 4 -->Fixed" },
+  { message = "^(Security)\\b", group = "<!-- 5 -->Security" },
+  { message = ".*", group = "<!-- 1 -->Changed" },
+]

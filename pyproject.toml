@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ipam-migrator"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
   "requests",
 ]
@@ -36,6 +36,7 @@ classifiers = [
 [project.optional-dependencies]
 dev = [
   "build",
+  "git-cliff",
   "pylint",
   "pytest",
 ]

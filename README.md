@@ -71,6 +71,43 @@ Build source and wheel distributions into `dist/`:
 
     .venv/bin/python -m build
 
+### Changelog and releases
+
+`CHANGELOG.md` is generated from the git history with
+[git-cliff](https://git-cliff.org/) (configured in `cliff.toml`), in the
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format, so don't
+edit it by hand. Versions are git tags named `vX.Y.Z`, following
+[Semantic Versioning](https://semver.org/). The first release is
+0.1.0: the commit that first packaged ipam-migrator with `pyproject.toml`
+(which still said version 1.0.0 there). The changelog needs its tag:
+
+    git tag -a v0.1.0 48712068bef4aa0e861a6ef7a73923022f5d8a29 -m "ipam-migrator 0.1.0"
+
+Each commit is listed by its subject line, in a section chosen by the
+subject's first word: "Add ..." is Added, "Fix ..." (also "Handle",
+"Don't", ...) is Fixed, "Remove ..." is Removed, "Deprecate ..." is
+Deprecated, and anything else is Changed. So write subjects as a short
+sentence describing the change for users. A `Changelog:` trailer in the
+commit message chooses the section instead (`added`, `changed`,
+`deprecated`, `removed`, `fixed` or `security`), or leaves the commit
+out (`skip`), e.g. for changes that only affect the tests:
+
+    Changelog: skip
+
+Update the changelog with the unreleased changes:
+
+    .venv/bin/git-cliff -o CHANGELOG.md
+
+To release version X.Y.Z, set it in `pyproject.toml`, then turn the
+unreleased changes into that version, commit, and tag the commit:
+
+    .venv/bin/git-cliff --tag vX.Y.Z -o CHANGELOG.md
+    git commit -am "Release X.Y.Z"
+    git tag -a vX.Y.Z -m "ipam-migrator X.Y.Z"
+
+These commands work the same in a GitHub workflow, e.g. with
+[git-cliff-action](https://github.com/orhun/git-cliff-action).
+
 
 phpIPAM Configuration
 ---------------------
