@@ -284,6 +284,20 @@ class FakePhpIPAM:
         self._append("sections/{}/subnets".format(section_id), obj)
         return obj
 
+    def add_folder(self, folder_id, section_id, name, subnet=None, mask=None):
+        '''
+        A folder: phpIPAM lists folders with the subnets of a section,
+        with isFolder set, and their name as the description.
+        '''
+
+        obj = {
+            "id": str(folder_id), "sectionId": str(section_id),
+            "subnet": subnet, "mask": mask, "description": name,
+            "vlanId": "0", "vrfId": "0", "isFolder": "1",
+        }
+        self._append("sections/{}/subnets".format(section_id), obj)
+        return obj
+
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     def add_address(self, address_id, subnet_id, ip,
                     description=None, hostname=None, note=None):

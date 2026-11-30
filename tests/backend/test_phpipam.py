@@ -209,13 +209,47 @@ def test_reads_prefixes_from_all_sections(phpipam, fake_phpipam):
 def test_subnets_without_network_are_skipped(phpipam, fake_phpipam, caplog, subnet, mask):
     fake_phpipam.add_section(1)
     fake_phpipam.add_subnet(10, 1, "10.0.0.0", 24)
-    fake_phpipam.add_subnet(11, 1, subnet, mask, description="a folder")
+    fake_phpipam.add_subnet(11, 1, subnet, mask, description="broken subnet")
 
     with caplog.at_level(logging.WARNING):
         prefixes = phpipam.prefixes_read_from_sections(phpipam.sections_read())
 
     assert [str(prefix.prefix) for prefix in prefixes.values()] == ["10.0.0.0/24"]
-    assert "a folder" in caplog.text
+    assert "invalid subnet data" in caplog.text
+    assert "broken subnet" in caplog.text
+
+
+@pytest.mark.parametrize("subnet, mask", [(None, None), ("0.0.0.0", ""), ("0.0.0.0", "0")])
+def test_folders_are_skipped_quietly(phpipam, fake_phpipam, http, caplog, subnet, mask):
+    '''
+    Folders aren't subnets: they are skipped, logged at debug level only,
+    and their addresses aren't read.
+    '''
+
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
+    fake_phpipam.add_section(1)
+    fake_phpipam.add_folder(5, 1, "Customers", subnet, mask)
+    fake_phpipam.add_subnet(10, 1, "10.0.0.0", 24)
+
+    with caplog.at_level(logging.DEBUG):
+        database = phpipam.database_read(read_vlans=False, read_vrfs=False)
+
+    assert [str(prefix.prefix) for prefix in database.prefixes.values()] == ["10.0.0.0/24"]
+    folder_records = [r for r in caplog.records if "Customers" in r.getMessage()]
+    assert [(r.levelno, r.getMessage()) for r in folder_records] == \
+        [(logging.DEBUG, "skipping folder ID 5 'Customers'")]
+    assert not [call for call in http.calls if "subnets/5/" in call[1]]
+
+
+@pytest.mark.parametrize("data, folder", [
+    ({"isFolder": "1"}, True),
+    ({"isFolder": "0"}, False),
+    ({"isFolder": None}, False),
+    ({"isFolder": ""}, False),
+    ({}, False),
+])
+def test_is_folder(data, folder):
+    assert PhpIPAM.is_folder(data) is folder
 
 
 def test_reads_addresses_from_all_prefixes(phpipam, fake_phpipam):

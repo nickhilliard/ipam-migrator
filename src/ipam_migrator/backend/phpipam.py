@@ -476,6 +476,15 @@ class PhpIPAM(BaseBackend):
                 for data in self.api_read("sections", section_id, "subnets"):
                     i = data["id"]
 
+                    if self.is_folder(data):
+                        # Folders group subnets in phpIPAM, and have no
+                        # prefix of their own: their subnets are read
+                        # like any other.
+                        self.logger.debug(
+                            "skipping folder ID {} '{}'".format(i, data["description"]),
+                        )
+                        continue
+
                     if not data["subnet"] or not data["mask"]:
                         self.logger.warning(
                             "found prefix ID {} with description '{}' "
@@ -676,6 +685,18 @@ class PhpIPAM(BaseBackend):
 
 
     @staticmethod
+    def is_folder(data):
+        '''
+        Whether the given subnet data dictionary is a phpIPAM folder.
+        '''
+
+        is_folder = data.get("isFolder")
+        if is_folder is None or str(is_folder).strip() == "":
+            return False
+        return phpipam_bool(is_folder)
+
+
+    @staticmethod
     def prefix_get(data):
         '''
         Get a Prefix object from the given data dictionary.
@@ -704,7 +725,6 @@ class PhpIPAM(BaseBackend):
             #            - (default: 0)
             # discoverSubnet - Controls if new hosts should be discovered for new host
             #                  scans (default: 0)
-            # isFolder - Controls if we are adding subnet or folder (default: 0)
             # isFull - Marks subnet as used (default: 0)
             # state - Assignes state (tag) to subnet (default: 1 – Used)
             # threshold - Subnet threshold
