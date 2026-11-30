@@ -988,6 +988,44 @@ def test_text_fit(netbox, text, max_length, fitted):
 
 
 #
+# VLAN numbers NetBox doesn't accept
+#
+
+
+@pytest.mark.parametrize("vid", [0, 4095, 4096])
+def test_unsupported_vlan_numbers_are_skipped(netbox, fake_netbox, caplog, vid):
+    database = Database(
+        "input",
+        vlans={1: VLAN(1, vid, name="odd"), 2: VLAN(2, 100, name="servers")},
+        prefixes={1: Prefix(1, "10.0.0.0/24", vlan_id=1)},
+    )
+
+    with caplog.at_level(logging.WARNING):
+        netbox.database_write(database)
+
+    assert [vlan["vid"] for vlan in fake_netbox.all("vlans")] == [100]
+    prefix, = fake_netbox.all("prefixes")
+    assert prefix["vlan"] is None
+    warnings = [r.getMessage() for r in caplog.records]
+    assert "skipping VLAN {} with name 'odd' (input ID 1): NetBox only accepts VLAN numbers " \
+        "1 to 4094, so its prefixes are written without a VLAN".format(vid) in warnings
+    assert "Skipped 1 VLANs, see the warnings above." in warnings
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+def test_database_check():
+    database = Database("input", vlans={1: VLAN(1, 0), 2: VLAN(2, 1), 3: VLAN(3, 4094),
+                                        4: VLAN(4, 4095, name="x")})
+
+    assert NetBox.database_check(database) == [
+        "VLAN 0 (input ID 1): NetBox only accepts VLAN numbers 1 to 4094, so its prefixes "
+        "are written without a VLAN",
+        "VLAN 4095 with name 'x' (input ID 4): NetBox only accepts VLAN numbers 1 to 4094, "
+        "so its prefixes are written without a VLAN",
+    ]
+
+
+#
 # Objects NetBox rejects
 #
 

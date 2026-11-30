@@ -413,6 +413,70 @@ def test_wrong_secret_is_one_error_line(monkeypatch, endpoint_args, fake_phpipam
     assert [r for r in caplog.records if r.levelno == logging.DEBUG and r.exc_info]
 
 
+@pytest.mark.parametrize("output", [True, False])
+def test_dry_run_reports_unsupported_vlans(monkeypatch, endpoint_args, fake_phpipam, http,
+                                           caplog, output):
+    '''
+    A dry run reports VLANs that NetBox can't hold, which a migration would
+    skip, with or without the output endpoint.
+    '''
+
+    # pylint: disable=too-many-arguments,too-many-positional-arguments,unused-argument
+    fake_phpipam.add_vlan(1, 4095, name="reserved")
+    fake_phpipam.add_vlan(2, 100, name="servers")
+    fake_phpipam.add_section(1)
+    monkeypatch.setattr(sys, "argv", [
+        "ipam-migrator", *endpoint_args["input"],
+        *(endpoint_args["output"] if output else []), "--dry-run",
+    ])
+
+    with caplog.at_level(logging.INFO):
+        assert ipam_migrator.main() == 0
+
+    assert [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING] == [
+        "would be skipped: VLAN 4095 with name 'reserved' (input ID 1): NetBox only accepts "
+        "VLAN numbers 1 to 4094, so its prefixes are written without a VLAN",
+    ]
+
+
+def test_dry_run_reports_unsupported_vlans_with_conflicts(monkeypatch, endpoint_args,
+                                                          fake_phpipam, caplog):
+    '''
+    Objects that would be skipped are reported even if there are objects
+    that would be merged, so that one dry run lists both.
+    '''
+
+    fake_phpipam.add_vlan(1, 4095, name="reserved")
+    fake_phpipam.add_vlan(2, 100, name="servers")
+    fake_phpipam.add_vlan(3, 100, name="servers-old")
+    fake_phpipam.add_section(1)
+    monkeypatch.setattr(sys, "argv", ["ipam-migrator", *endpoint_args["input"], "--dry-run"])
+
+    with caplog.at_level(logging.INFO):
+        assert ipam_migrator.main() == 1
+
+    messages = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert messages[0].startswith("would be skipped: VLAN 4095")
+    assert messages[1].startswith("would be merged: VLAN 100 in no VLAN group")
+
+
+def test_migration_with_unsupported_vlan(migrate, fake_phpipam, fake_netbox):
+    '''
+    phpIPAM accepts VLAN 0 and 4095, NetBox doesn't: the VLAN is skipped,
+    and the migration succeeds.
+    '''
+
+    fake_phpipam.add_vlan(1, 0, name="vlan-zero")
+    fake_phpipam.add_vrf(1, "65000:1")
+    fake_phpipam.add_section(1)
+    fake_phpipam.add_subnet(10, 1, "10.0.0.0", 24, vlan_id=1)
+
+    migrate()
+
+    prefix, = fake_netbox.all("prefixes")
+    assert prefix["vlan"] is None and not fake_netbox.all("vlans")
+
+
 def test_overlapping_sections_in_vrfs(migrate, overlapping_sections, fake_netbox):
     '''
     The fix from the README: put one section's subnet in a VRF in phpIPAM.

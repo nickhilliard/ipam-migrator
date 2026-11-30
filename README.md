@@ -250,6 +250,8 @@ ipam-migrator can be run again to bring NetBox up to date with phpIPAM: it adds 
 
 phpIPAM's hostname field is free text, but NetBox only accepts a valid DNS name as the DNS name of an address. An address whose hostname isn't one (e.g. `John's laptop`) is written without a DNS name, with `Hostname: ...` added to its comments, and a warning is logged.
 
+phpIPAM accepts VLAN numbers NetBox doesn't: 0, and up to its "Highest VLAN number" setting (4096 by default), where NetBox accepts 1 to 4094. These VLANs are skipped, with a warning, and their prefixes are written without a VLAN. `--dry-run` lists them ("would be skipped: ...").
+
 Some phpIPAM text fields can be longer than NetBox allows: descriptions (NetBox allows 200 characters) and VLAN names (NetBox allows 64). Text that is too long is shortened to fit, ending with `...`, and a warning is logged. The full text is added to the object's comments (`Description: ...`, `Name: ...`), except for L2 domain descriptions, as older NetBox versions have no comments for VLAN groups: the warning shows the full text instead. ipam-migrator only writes the comments of a VRF, VLAN or prefix when it has text to put there, so comments added to them in NetBox are otherwise kept.
 
 For input from phpIPAM, assuming that phpIPAM is installed at https://www.example.com/phpipam/, and the App ID configured in phpIPAM is set to be `ipamexport`, use:

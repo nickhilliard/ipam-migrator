@@ -60,6 +60,11 @@ DNS_NAME_MAX_LENGTH = 255
 DESCRIPTION_MAX_LENGTH = 200
 VLAN_NAME_MAX_LENGTH = 64
 
+# The VLAN IDs (VIDs) NetBox accepts. phpIPAM accepts 0, and up to its
+# vlanMax setting (4096 by default).
+VLAN_VID_MIN = 1
+VLAN_VID_MAX = 4094
+
 # Added to text shortened to fit a NetBox field.
 SHORTENED_MARKER = "..."
 
@@ -718,6 +723,37 @@ class NetBox(BaseBackend):
         return (None, False)
 
 
+    @staticmethod
+    def vlan_unsupported(vlan):
+        '''
+        Why NetBox can't hold the given VLAN (a message starting with the
+        VLAN), or None if it can.
+        '''
+
+        if VLAN_VID_MIN <= vlan.vid <= VLAN_VID_MAX:
+            return None
+        return "{} (input ID {}): NetBox only accepts VLAN numbers {} to {}, so its " \
+            "prefixes are written without a VLAN".format(
+                vlan, vlan.id_get(), VLAN_VID_MIN, VLAN_VID_MAX,
+            )
+
+
+    @classmethod
+    def database_check(cls, database):
+        '''
+        Find input objects that NetBox can't hold, which writing the
+        database would skip (with a warning), e.g. VLAN numbers NetBox
+        doesn't accept. Returns a message for each.
+        '''
+
+        messages = []
+        for vlan in database.vlans.values():
+            unsupported = cls.vlan_unsupported(vlan)
+            if unsupported:
+                messages.append(unsupported)
+        return messages
+
+
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     def written_log(self, obj_type, count, unchanged, skipped, rejected=0):
         '''
@@ -732,9 +768,7 @@ class NetBox(BaseBackend):
             )
         if skipped:
             self.logger.warning(
-                "Skipped {} {} with missing references, see the warnings above.".format(
-                    skipped, obj_type,
-                ),
+                "Skipped {} {}, see the warnings above.".format(skipped, obj_type),
             )
 
 
@@ -963,6 +997,12 @@ class NetBox(BaseBackend):
         vlans_old_to_new = dict()
 
         for vlan in vlans.values():
+            unsupported = self.vlan_unsupported(vlan)
+            if unsupported:
+                self.logger.warning("skipping {}".format(unsupported))
+                skipped += 1
+                continue
+
             group_id, found = self.new_id_get(vlan.group_id, vlan_groups_old_to_new)
             if not found:
                 # Without its group, the VLAN could overwrite an ungrouped

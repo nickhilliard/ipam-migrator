@@ -166,6 +166,11 @@ def main(argv=None):
             logger.info("Input database:\n%s", input_database)
             if "output" in endpoints:
                 logger.info("dry run: not writing to %s", endpoints["output"].url)
+            # Objects the output can't hold, which a migration would skip.
+            output_type = endpoints["output"].api_type if "output" in endpoints \
+                else ENDPOINT_TYPES["output"][0]
+            for message in BACKENDS[output_type][0].database_check(input_database):
+                logger.warning("would be skipped: %s", message)
 
         # Input objects that would be merged into one output object (e.g.
         # overlapping address space in different phpIPAM sections) stop

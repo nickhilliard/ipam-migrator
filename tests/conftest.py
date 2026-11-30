@@ -398,6 +398,8 @@ class FakeNetBox:
                 return {field: ["Ensure this field has no more than {} characters.".format(
                     max_length,
                 )]}
+        if kind == "vlans" and not 1 <= int(data.get("vid") or 0) <= 4094:
+            return {"vid": ["Ensure this value is less than or equal to 4094."]}
         dns_name = data.get("dns_name") if kind == "ip-addresses" else None
         if dns_name and (len(dns_name) > 255 or not NETBOX_DNS_NAME_RE.match(dns_name)):
             return {"dns_name": ["Only alphanumeric characters, asterisks, hyphens, periods, "

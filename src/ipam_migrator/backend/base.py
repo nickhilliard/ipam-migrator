@@ -80,6 +80,17 @@ class BaseBackend:
         )
 
 
+    @classmethod
+    def database_check(cls, database):
+        '''
+        Find objects in a database that this backend can't hold, and
+        would skip when writing it. Returns a message for each.
+        '''
+
+        # pylint: disable=unused-argument
+        return []
+
+
     def database_write(self, database):
         '''
         Write a Database object to this backend. Backends that can be
