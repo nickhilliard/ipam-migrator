@@ -25,6 +25,13 @@ Database backend base class.
 
 import abc
 
+import requests
+
+
+# Seconds to wait for an API server to accept a connection, and then
+# between bytes of its response, before giving up.
+DEFAULT_TIMEOUT = 60
+
 
 class BaseBackend(abc.ABC):
     '''
@@ -32,13 +39,30 @@ class BaseBackend(abc.ABC):
     '''
 
 
-    def __init__(self, logger, name):
+    def __init__(self, logger, name, timeout=None):
         '''
         Database backend constructor.
+
+        timeout is the number of seconds to wait for the API server to
+        accept a connection, and then between bytes of its response
+        (default: DEFAULT_TIMEOUT).
         '''
 
         self.logger = logger
         self.name = name
+
+        self.timeout = timeout if timeout is not None else DEFAULT_TIMEOUT
+        # One session per backend, so that connections are kept open and
+        # reused, instead of making a new connection for every request.
+        self.session = requests.Session()
+
+
+    def close(self):
+        '''
+        Close the backend's connections.
+        '''
+
+        self.session.close()
 
 
     @abc.abstractmethod

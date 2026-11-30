@@ -111,6 +111,7 @@ class RecordingBackend:
     def __init__(self, logger, endpoint):
         self.endpoint = endpoint
         self.written = None
+        self.closed = False
         del logger
 
     def database_read(self):
@@ -120,6 +121,10 @@ class RecordingBackend:
     def database_write(self, database):
         # pylint: disable=missing-function-docstring
         self.written = database
+
+    def close(self):
+        # pylint: disable=missing-function-docstring
+        self.closed = True
 
 
 class FailingBackend(RecordingBackend):
@@ -161,12 +166,12 @@ def test_input_and_output_endpoints():
     assert vars(endpoints["input"]) == {
         "name": "input", "api_type": "phpipam", "url": "https://phpipam.test/api/app",
         "user": "apiuser", "secret": "s3cret", "secret_source": "--input-secret",
-        "verify_tls": True, "ca_bundle": None, "cert": None,
+        "verify_tls": True, "ca_bundle": None, "cert": None, "timeout": 60,
     }
     assert vars(endpoints["output"]) == {
         "name": "output", "api_type": "netbox", "url": "https://netbox.test/api",
         "user": None, "secret": "0123456789abcdef", "secret_source": "--output-secret",
-        "verify_tls": True, "ca_bundle": None, "cert": None,
+        "verify_tls": True, "ca_bundle": None, "cert": None, "timeout": 60,
     }
 
 
@@ -389,6 +394,62 @@ def test_tls_files_are_logged(monkeypatch, backends, caplog, tls_files):
 
     assert "CA bundle: {}".format(tls_files["ca.pem"]) in caplog.text
     assert "client certificate: {}".format(tls_files["client.pem"]) in caplog.text
+
+
+#
+# Timeouts
+#
+
+
+@pytest.mark.parametrize("flags, input_timeout, output_timeout", [
+    ([], 60, 60),
+    (["--input-timeout", "5"], 5, 60),
+    (["--output-timeout", "0.5"], 60, 0.5),
+    (["--input-timeout=300", "--output-timeout", "1e3"], 300, 1000),
+])
+def test_timeout(flags, input_timeout, output_timeout):
+    endpoints = parse(*INPUT, *OUTPUT, *flags)
+
+    assert endpoints["input"].timeout == input_timeout
+    assert endpoints["output"].timeout == output_timeout
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "abc", "inf", "nan", ""])
+def test_invalid_timeout(capsys, value):
+    error = parse_error(capsys, *INPUT, *OUTPUT, "--input-timeout", value)
+
+    assert "argument --input-timeout: '{}' is not a positive number".format(value) in error
+
+
+def test_output_timeout_alone_needs_the_output_endpoint(capsys):
+    error = parse_error(capsys, *INPUT, "--output-timeout", "5", "--dry-run")
+
+    assert "--output-type is required" in error
+
+
+def test_backend_create_timeout(logger):
+    endpoint = parse(*INPUT, "--input-timeout", "7.5", "--dry-run")["input"]
+
+    assert ipam_migrator.backend_create(logger, endpoint).timeout == 7.5
+
+
+def test_backends_are_closed(monkeypatch, backends):
+    assert run_main(monkeypatch, *INPUT, *OUTPUT) == 0
+
+    assert backends["input"].closed and backends["output"].closed
+
+
+def test_backends_are_closed_after_a_failure(monkeypatch):
+    created = []
+
+    def backend_create(logger, endpoint):
+        created.append(FailingBackend(logger, endpoint))
+        return created[-1]
+
+    monkeypatch.setattr(ipam_migrator, "backend_create", backend_create)
+
+    assert run_main(monkeypatch, *INPUT, *OUTPUT) == 1
+    assert [backend.closed for backend in created] == [True, True]
 
 
 #

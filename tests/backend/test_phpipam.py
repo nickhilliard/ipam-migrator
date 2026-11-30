@@ -507,3 +507,38 @@ def test_no_client_cert_by_default(phpipam, fake_phpipam, http):
     phpipam.api_read("sections")
 
     assert all(call[2]["cert"] is None for call in http.calls)
+
+
+def test_one_session_with_timeout(phpipam, fake_phpipam, http):
+    '''
+    All requests use the backend's session, so its connections are
+    reused, and have a timeout.
+    '''
+
+    fake_phpipam.add_section(1)
+    fake_phpipam.add_vlan(1, 100)
+
+    phpipam.database_read(read_ip_addresses=False, read_prefixes=False, read_vrfs=False)
+
+    assert [call[0] for call in http.calls] == ["POST", "GET", "OPTIONS", "GET"]
+    assert all(session is phpipam.session for session in http.sessions)
+    assert all(call[2]["timeout"] == 60 for call in http.calls)
+
+
+def test_timeout_setting(logger, fake_phpipam, http):
+    fake_phpipam.add_section(1)
+    backend = PhpIPAM(logger, "input", "https://phpipam.test/api/app", "login",
+                      ["apiuser", "s3cret"], True, api_timeout=2.5)
+
+    backend.api_read("sections")
+
+    assert [call[2]["timeout"] for call in http.calls] == [2.5, 2.5]
+
+
+def test_close(phpipam, monkeypatch):
+    closed = []
+    monkeypatch.setattr(phpipam.session, "close", lambda: closed.append(True))
+
+    phpipam.close()
+
+    assert closed == [True]

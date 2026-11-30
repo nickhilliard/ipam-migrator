@@ -123,6 +123,32 @@ def test_no_client_cert_by_default(netbox, http):
     assert http.calls[0][2]["cert"] is None
 
 
+def test_one_session_with_timeout(netbox, fake_netbox, http):
+    '''
+    All requests use the backend's session, so its connections are
+    reused, and have a timeout.
+    '''
+
+    # pylint: disable=unused-argument
+    netbox.database_write(sample_database())
+
+    assert len(http.calls) > 10
+    assert all(session is netbox.session for session in http.sessions)
+    assert all(call[2]["timeout"] == 60 for call in http.calls)
+
+
+def test_timeout_setting(logger, http):
+    backend = NetBox(logger, "output", "https://netbox.test/api", "token", ["t"], True,
+                     api_timeout=2.5)
+    http.respond_with(200, {"results": []})
+    http.respond_with(201, {"id": 1})
+
+    backend.api_read("ipam", "vlans")
+    backend.api_post("ipam", "vlans", data={})
+
+    assert [call[2]["timeout"] for call in http.calls] == [2.5, 2.5]
+
+
 def test_api_get_returns_results(netbox, http):
     http.respond_with(200, {"count": 1, "next": None, "results": [{"id": 1}]})
     assert netbox.api_read("ipam", "vlans") == [{"id": 1}]

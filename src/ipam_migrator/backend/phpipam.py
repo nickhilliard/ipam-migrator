@@ -120,7 +120,7 @@ class PhpIPAM(BaseBackend):
                  logger, name,
                  api_endpoint, api_auth_method,
                  api_auth_data, api_ssl_verify,
-                 api_ssl_cert=None):
+                 api_ssl_cert=None, api_timeout=None):
         '''
         phpIPAM API backend constructor.
 
@@ -128,9 +128,10 @@ class PhpIPAM(BaseBackend):
         certificate (or not), or the path of a CA bundle to verify it
         with. api_ssl_cert is the path of a PEM file with a client
         certificate and its private key, to present to the server.
+        api_timeout is the request timeout in seconds (see BaseBackend).
         '''
 
-        super().__init__(logger, name)
+        super().__init__(logger, name, timeout=api_timeout)
 
         # Configuration fields.
         self.api_endpoint = api_endpoint
@@ -189,11 +190,12 @@ class PhpIPAM(BaseBackend):
             return
 
         self.token = None
-        response = requests.post(
+        response = self.session.post(
             "{}/user/".format(self.api_endpoint),
             auth=requests.auth.HTTPBasicAuth(self.api_user, self.api_pass),
             verify=self.api_ssl_verify,
             cert=self.api_ssl_cert,
+            timeout=self.timeout,
         )
 
         if not response.text:
@@ -216,8 +218,8 @@ class PhpIPAM(BaseBackend):
 
     def api_request(self, method, *args, data=None):
         '''
-        Send a request with the given method (a requests function) and
-        the token to the API backend, and return the response.
+        Send a request with the given HTTP method and the token to the
+        API backend, and return the response.
 
         If phpIPAM rejects the token, e.g. because it expired, log in
         again and send the request once more.
@@ -228,12 +230,14 @@ class PhpIPAM(BaseBackend):
         for attempt in range(2):
             self.api_authenticate(renew=attempt > 0)
 
-            response = method(
+            response = self.session.request(
+                method,
                 "{}/{}/".format(self.api_endpoint, command),
                 headers={"phpipam-token": self.token},
                 data=data,
                 verify=self.api_ssl_verify,
                 cert=self.api_ssl_cert,
+                timeout=self.timeout,
             )
 
             if attempt == 0 and self.token_rejected(response):
@@ -270,7 +274,7 @@ class PhpIPAM(BaseBackend):
         Read an object from the API backend.
         '''
 
-        response = self.api_request(requests.get, *args, data=data)
+        response = self.api_request("GET", *args, data=data)
 
         if not response.text:
             raise APIReadError(response.status_code, "(empty response)")
@@ -289,7 +293,7 @@ class PhpIPAM(BaseBackend):
         See the comments for usage details.
         '''
 
-        response = self.api_request(requests.options, *args)
+        response = self.api_request("OPTIONS", *args)
 
         if not response.text:
             raise APIOptionsError(response.status_code, "(empty response)")

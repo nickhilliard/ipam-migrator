@@ -78,12 +78,14 @@ class FakeResponse:
 
 class FakeHTTP:
     '''
-    Routes requests calls to fake servers by URL prefix and records them.
+    Routes requests calls to fake servers by URL prefix and records them,
+    with the requests.Session each was made with.
     '''
 
     def __init__(self):
         self.servers = {}
         self.calls = []
+        self.sessions = []
         self.queued = []
 
     def add_server(self, endpoint, server):
@@ -107,34 +109,20 @@ class FakeHTTP:
 
         return [call for call in self.calls if call[0] == method]
 
-    def request(self, method, url, **kwargs):
+    def request(self, method, url, session=None, **kwargs):
         '''
         Dispatch one request.
         '''
 
+        method = method.upper()
         self.calls.append((method, url, kwargs))
+        self.sessions.append(session)
         if self.queued:
             return self.queued.pop(0)
         for endpoint, server in self.servers.items():
             if url.startswith(endpoint):
                 return server.handle(method, url[len(endpoint):], kwargs)
         raise AssertionError("test made a request to an unexpected URL: {} {}".format(method, url))
-
-    def get(self, url, **kwargs):
-        # pylint: disable=missing-function-docstring
-        return self.request("GET", url, **kwargs)
-
-    def post(self, url, **kwargs):
-        # pylint: disable=missing-function-docstring
-        return self.request("POST", url, **kwargs)
-
-    def put(self, url, **kwargs):
-        # pylint: disable=missing-function-docstring
-        return self.request("PUT", url, **kwargs)
-
-    def options(self, url, **kwargs):
-        # pylint: disable=missing-function-docstring
-        return self.request("OPTIONS", url, **kwargs)
 
 
 #
@@ -502,12 +490,16 @@ def logger():
 @pytest.fixture
 def http(monkeypatch):
     '''
-    Replace the requests HTTP methods with a FakeHTTP router.
+    Send all requests (requests.Session.request, which requests.get etc.
+    use too) to a FakeHTTP router.
     '''
 
     router = FakeHTTP()
-    for method in ("get", "post", "put", "options"):
-        monkeypatch.setattr(requests, method, getattr(router, method))
+
+    def session_request(session, method, url, **kwargs):
+        return router.request(method, url, session=session, **kwargs)
+
+    monkeypatch.setattr(requests.Session, "request", session_request)
     return router
 
 

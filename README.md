@@ -94,12 +94,13 @@ Each endpoint is configured with its own options: `--input-*` for the database t
 usage: ipam-migrator [-h] [--input-type {netbox,phpipam}] [--input-url URL]
                      [--input-user USER] [--input-secret SECRET]
                      [--input-verify-tls | --no-input-verify-tls]
-                     [--input-ca-bundle FILE] [--input-cert FILE]
-                     [--output-type {netbox}] [--output-url URL]
-                     [--output-user USER] [--output-secret SECRET]
+                     [--input-ca-bundle FILE] [--input-timeout SECONDS]
+                     [--input-cert FILE] [--output-type {netbox}]
+                     [--output-url URL] [--output-user USER]
+                     [--output-secret SECRET]
                      [--output-verify-tls | --no-output-verify-tls]
-                     [--output-ca-bundle FILE] [--output-cert FILE]
-                     [--dry-run] [-l FILE] [-ll LEVEL]
+                     [--output-ca-bundle FILE] [--output-timeout SECONDS]
+                     [--output-cert FILE] [--dry-run] [-l FILE] [-ll LEVEL]
 
 Transfer IPAM information between two (possibly differing) systems. Reads the
 input database, and writes it to the output database.
@@ -128,6 +129,10 @@ input endpoint:
                         verify the input endpoint's TLS certificate with the
                         CA certificates in FILE (PEM), or in a directory of
                         hashed CA certificates, instead of the default CAs
+  --input-timeout SECONDS
+                        wait at most SECONDS for the input endpoint to accept
+                        a connection, and then between bytes of each response
+                        (default: 60)
   --input-cert FILE     present the TLS client certificate in FILE to the
                         input endpoint: a PEM file with the certificate and
                         its unencrypted private key
@@ -148,6 +153,10 @@ output endpoint:
                         verify the output endpoint's TLS certificate with the
                         CA certificates in FILE (PEM), or in a directory of
                         hashed CA certificates, instead of the default CAs
+  --output-timeout SECONDS
+                        wait at most SECONDS for the output endpoint to accept
+                        a connection, and then between bytes of each response
+                        (default: 60)
   --output-cert FILE    present the TLS client certificate in FILE to the
                         output endpoint: a PEM file with the certificate and
                         its unencrypted private key
@@ -166,6 +175,7 @@ The endpoint options are:
   * `--no-input-verify-tls` / `--no-output-verify-tls`: don't verify the endpoint's TLS certificate
   * `--input-ca-bundle` / `--output-ca-bundle`: verify the endpoint's TLS certificate with the CA certificates in this PEM file (or directory of hashed CA certificates), instead of the default CAs, e.g. for a server with a certificate from a private CA
   * `--input-cert` / `--output-cert`: present the TLS client certificate in this file to the endpoint, for servers that require one (mutual TLS). The file is PEM, and holds the certificate followed by its unencrypted private key, e.g. `cat client.crt client.key > client.pem`
+  * `--input-timeout` / `--output-timeout`: how many seconds to wait for the endpoint to accept a connection, and then between bytes of each response, before giving up (default: 60)
 
 The CA bundle and client certificate files are checked before connecting.
 

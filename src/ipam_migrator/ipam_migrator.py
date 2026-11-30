@@ -30,6 +30,7 @@ import logging
 import os
 import stat
 
+from ipam_migrator.backend.base import DEFAULT_TIMEOUT
 from ipam_migrator.backend.netbox import NetBox
 from ipam_migrator.backend.phpipam import PhpIPAM
 
@@ -85,6 +86,7 @@ class Endpoint:
     verify_tls: bool
     ca_bundle: str = None
     cert: str = None
+    timeout: float = DEFAULT_TIMEOUT
 
     def auth_method(self):
         '''
@@ -148,9 +150,11 @@ def main(argv=None):
 
     # Start main routine, with exception capture for logging purposes.
     status = 0
+    backends = []
     try:
         # Connect to the input API endpoint, and read its database.
         input_backend = backend_create(logger, endpoints["input"])
+        backends.append(input_backend)
         input_database = input_backend.database_read()
 
         if args.dry_run:
@@ -162,11 +166,16 @@ def main(argv=None):
         else:
             # Connect to the output API endpoint, and write the input database to it.
             output_backend = backend_create(logger, endpoints["output"])
+            backends.append(output_backend)
             output_backend.database_write(input_database)
 
     except Exception as exc: # pylint: disable=broad-exception-caught
         logger.exception(exc)
         status = 1
+
+    finally:
+        for backend in backends:
+            backend.close()
 
     # Main routine shutdown.
     logger.debug("stopping logger")
@@ -233,6 +242,14 @@ def argparser_create():
             help="verify the {} endpoint's TLS certificate with the CA certificates in FILE "
                  "(PEM), or in a directory of hashed CA certificates, instead of the "
                  "default CAs".format(name),
+        )
+        group.add_argument(
+            "--{}-timeout".format(name),
+            metavar="SECONDS",
+            type=positive_number,
+            default=DEFAULT_TIMEOUT,
+            help="wait at most SECONDS for the {} endpoint to accept a connection, and then "
+                 "between bytes of each response (default: {})".format(name, DEFAULT_TIMEOUT),
         )
         group.add_argument(
             "--{}-cert".format(name),
@@ -306,7 +323,7 @@ def args_parse(argv=None, environ=None):
     output_given = any(
         getattr(args, "output_{}".format(option)) is not None
         for option in ("type", "url", "user", "secret", "ca_bundle", "cert")
-    )
+    ) or args.output_timeout != DEFAULT_TIMEOUT
     if output_given or not args.dry_run:
         if not output_given:
             argparser.error(
@@ -370,7 +387,22 @@ def endpoint_get(argparser, args, name, environ):
         verify_tls=arg("verify_tls"),
         ca_bundle=ca_bundle,
         cert=cert,
+        timeout=arg("timeout"),
     )
+
+
+def positive_number(value):
+    '''
+    Parse a positive number of seconds, for argparse.
+    '''
+
+    try:
+        number = float(value)
+    except ValueError:
+        number = 0.0
+    if not number > 0 or number == float("inf"):
+        raise argparse.ArgumentTypeError("'{}' is not a positive number".format(value))
+    return number
 
 
 def legacy_api_data_message(legacy_api_data):
@@ -415,6 +447,7 @@ def endpoint_log(logger, endpoint):
         logger.debug("- CA bundle: %s", endpoint.ca_bundle)
     if endpoint.cert is not None:
         logger.debug("- client certificate: %s", endpoint.cert)
+    logger.debug("- timeout: %gs", endpoint.timeout)
 
 
 def backend_create(logger, endpoint):
@@ -429,4 +462,5 @@ def backend_create(logger, endpoint):
         endpoint.auth_data(),
         endpoint.ca_bundle if endpoint.ca_bundle is not None else endpoint.verify_tls,
         api_ssl_cert=endpoint.cert,
+        api_timeout=endpoint.timeout,
     )

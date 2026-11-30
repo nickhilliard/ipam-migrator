@@ -23,6 +23,9 @@ phpIPAM database backend.
 '''
 
 
+# pylint: disable=too-many-lines
+
+
 import ipaddress
 import json
 import re
@@ -101,7 +104,7 @@ class NetBox(BaseBackend):
                  logger, name,
                  api_endpoint, api_auth_method,
                  api_auth_data, api_ssl_verify,
-                 api_ssl_cert=None):
+                 api_ssl_cert=None, api_timeout=None):
         '''
         NetBox API backend constructor.
 
@@ -109,9 +112,10 @@ class NetBox(BaseBackend):
         certificate (or not), or the path of a CA bundle to verify it
         with. api_ssl_cert is the path of a PEM file with a client
         certificate and its private key, to present to the server.
+        api_timeout is the request timeout in seconds (see BaseBackend).
         '''
 
-        super().__init__(logger, name)
+        super().__init__(logger, name, timeout=api_timeout)
 
         # Configuration fields.
         self.api_endpoint = api_endpoint
@@ -213,11 +217,12 @@ class NetBox(BaseBackend):
 
         self.api_authenticate()
 
-        response = requests.get(
+        response = self.session.get(
             uri,
             auth=HTTPTokenAuth(self.token),
             verify=self.api_ssl_verify,
             cert=self.api_ssl_cert,
+            timeout=self.timeout,
         )
 
         if not response.text:
@@ -271,7 +276,7 @@ class NetBox(BaseBackend):
         if req_type != "POST" and req_type != "PUT":
             raise APIWriteError(0, "request type '{}' unsupported by api_write".format(req_type))
 
-        function = requests.put if req_type == "PUT" else requests.post
+        function = self.session.put if req_type == "PUT" else self.session.post
         command = "/".join((str(a) for a in args[1:]))
         uri = "{}/{}/".format(self.api_endpoint, command)
 
@@ -281,7 +286,8 @@ class NetBox(BaseBackend):
             data=json.dumps(data),
             verify=self.api_ssl_verify,
             cert=self.api_ssl_cert,
-            headers={"Content-Type": "application/json"}
+            headers={"Content-Type": "application/json"},
+            timeout=self.timeout,
         )
 
         if not response.text:
