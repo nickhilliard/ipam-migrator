@@ -38,6 +38,7 @@ from ipam_migrator.db.vlan import VLAN
 from ipam_migrator.db.vlan_group import VLANGroup
 from ipam_migrator.db.vrf import VRF
 
+from ipam_migrator.exception import APIAuthError
 from ipam_migrator.exception import APIOptionsError
 from ipam_migrator.exception import APIReadError
 from ipam_migrator.exception import AuthMethodUnsupportedError
@@ -228,28 +229,37 @@ class PhpIPAM(BaseBackend):
         )
 
         if not response.text:
-            raise RuntimeError("ERROR {}: (empty response)".format(response.status_code))
-        elif response.text == "Authentication failed":
-            raise RuntimeError("ERROR {}: authentication failed".format(response.status_code))
+            raise APIAuthError(response.status_code, "(empty response)")
+        if response.text == "Authentication failed":
+            raise APIAuthError(
+                response.status_code,
+                "authentication failed (check the phpIPAM user name and password)",
+            )
 
         obj = response_json(response)
 
         if not isinstance(obj, dict) or "success" not in obj:
-            raise RuntimeError(
-                "ERROR {}: failed to receive authentication token from phpIPAM ({})".format(
-                    response.status_code,
+            raise APIAuthError(
+                response.status_code,
+                "failed to receive authentication token from phpIPAM ({})".format(
                     response_error_text(response, obj),
                 ),
             )
-        if obj["success"]:
-            self.token = obj["data"]["token"]
-        else:
-            raise RuntimeError(
-                "ERROR {}: failed to receive authentication token from phpIPAM ({})".format(
-                    obj["code"],
-                    obj["message"],
-                ),
+        if not obj["success"]:
+            raise APIAuthError(
+                obj.get("code", response.status_code),
+                "failed to receive authentication token from phpIPAM ({}) "
+                "(check the phpIPAM user name and password)".format(obj.get("message")),
             )
+
+        token = obj["data"].get("token") if isinstance(obj.get("data"), dict) else None
+        if not token:
+            raise APIAuthError(
+                response.status_code,
+                "failed to receive authentication token from phpIPAM (no token in the "
+                "response: {})".format(response_error_text(response, obj)),
+            )
+        self.token = token
 
 
     def api_request(self, method, *args, data=None):

@@ -77,6 +77,21 @@ class AuthMethodUnsupportedError(IpamMigratorError):
         )
 
 
+class APIAuthError(IpamMigratorError):
+    '''
+    Exception for failing to log in to an API, e.g. with a wrong password.
+    '''
+
+    def __init__(self, code, message):
+        '''
+        APIAuthError initialisation method.
+        '''
+
+        self.api_code = code
+        self.api_message = message
+        super().__init__("ERROR {}: {}".format(self.api_code, self.api_message))
+
+
 class APIGetError(IpamMigratorError):
     '''
     Exception for API GET method error.

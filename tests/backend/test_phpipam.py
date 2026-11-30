@@ -35,6 +35,7 @@ import pytest
 
 from ipam_migrator.backend.phpipam import PhpIPAM
 from ipam_migrator.exception import APIOptionsError
+from ipam_migrator.exception import APIAuthError
 from ipam_migrator.exception import APIReadError
 from ipam_migrator.exception import AuthMethodUnsupportedError
 from ipam_migrator.exception import UnsupportedVersionError
@@ -156,7 +157,8 @@ def test_wrong_password_fails(logger, fake_phpipam):
     backend = PhpIPAM(logger, "input", "https://phpipam.test/api/app", "login",
                       ["apiuser", "wrong"], True)
 
-    with pytest.raises(RuntimeError, match="Invalid username or password"):
+    with pytest.raises(APIAuthError, match="Invalid username or password.*check the phpIPAM "
+                                           "user name and password"):
         backend.api_read("sections")
 
 
@@ -167,7 +169,26 @@ def test_wrong_password_fails(logger, fake_phpipam):
 def test_unusual_login_responses_fail(phpipam, http, text, message):
     http.respond_with(500, text=text)
 
-    with pytest.raises(RuntimeError, match=message):
+    with pytest.raises(APIAuthError, match=message):
+        phpipam.api_read("sections")
+
+
+@pytest.mark.parametrize("body", [
+    {"success": True, "code": 200, "data": {}},
+    {"success": True, "code": 200, "data": None},
+    {"success": True, "code": 200},
+])
+def test_login_without_token_fails(phpipam, http, body):
+    http.respond_with(200, body)
+
+    with pytest.raises(APIAuthError, match="no token in the response"):
+        phpipam.api_read("sections")
+
+
+def test_login_failure_without_code(phpipam, http):
+    http.respond_with(500, {"success": False, "message": "nope"})
+
+    with pytest.raises(APIAuthError, match=r"ERROR 500: .*\(nope\)"):
         phpipam.api_read("sections")
 
 
@@ -650,7 +671,7 @@ NGINX_502 = "<html><head><title>502 Bad Gateway</title></head><body>" \
 def test_login_html_error(phpipam, http):
     http.respond_with(502, text=NGINX_502)
 
-    with pytest.raises(RuntimeError, match="ERROR 502: failed to receive authentication token "
+    with pytest.raises(APIAuthError, match="ERROR 502: failed to receive authentication token "
                                            "from phpIPAM .response isn't JSON: 502 Bad Gateway"):
         phpipam.api_read("sections")
 

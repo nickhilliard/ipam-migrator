@@ -43,6 +43,7 @@ from ipam_migrator.db.vlan import VLAN
 from ipam_migrator.db.vlan_group import VLANGroup
 from ipam_migrator.db.vrf import VRF
 
+from ipam_migrator.exception import APIAuthError
 from ipam_migrator.exception import APIGetError
 from ipam_migrator.exception import APIReadError
 from ipam_migrator.exception import APIWriteError
@@ -200,10 +201,8 @@ class NetBox(BaseBackend):
         elif self.api_token and not self.token:
             self.token = self.api_token
         else:
-            raise RuntimeError(
-                "unable to determine correct token for API endpoint '{}'".format(
-                    self.api_endpoint,
-                ),
+            raise APIAuthError(
+                0, "no API token for NetBox API endpoint '{}'".format(self.api_endpoint),
             )
 
 

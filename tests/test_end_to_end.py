@@ -367,6 +367,33 @@ def test_vlans_with_the_same_vid_are_not_merged(monkeypatch, endpoint_args, fake
     assert not [call for call in http.calls if call[1].startswith("https://netbox.test/")]
 
 
+@pytest.mark.parametrize("side", ["input", "output"])
+def test_wrong_secret_is_one_error_line(monkeypatch, endpoint_args, fake_phpipam, fake_netbox,
+                                        caplog, side):
+    '''
+    A wrong phpIPAM password or NetBox token is logged as one error, with
+    the traceback only at debug level.
+    '''
+
+    # pylint: disable=too-many-arguments,too-many-positional-arguments,unused-argument
+    fake_phpipam.add_section(1)
+    fake_phpipam.add_subnet(10, 1, "10.0.0.0", 24)
+    args = {name: list(endpoint_args[name]) for name in ("input", "output")}
+    secret = args[side].index("--{}-secret".format(side)) + 1
+    args[side][secret] = "wrong"
+    monkeypatch.setattr(sys, "argv", ["ipam-migrator", *args["input"], *args["output"],
+                                      "--log-level", "DEBUG"])
+
+    with caplog.at_level(logging.DEBUG):
+        assert ipam_migrator.main() == 1
+
+    errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert len(errors) == 1 and not errors[0].exc_info
+    assert ("check the {} ".format("phpIPAM user name" if side == "input" else "NetBox API"))\
+        in errors[0].getMessage()
+    assert [r for r in caplog.records if r.levelno == logging.DEBUG and r.exc_info]
+
+
 def test_overlapping_sections_in_vrfs(migrate, overlapping_sections, fake_netbox):
     '''
     The fix from the README: put one section's subnet in a VRF in phpIPAM.
