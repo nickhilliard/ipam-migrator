@@ -252,6 +252,21 @@ def test_creates_objects(netbox, fake_netbox, http):
     assert not http.methods("PUT")
 
 
+def test_vrf_write_data(netbox, http):
+    '''
+    NetBox VRFs have no status, so none is sent.
+    '''
+
+    http.respond_with(200, {"results": []})
+    http.respond_with(201, {"id": 1, "rd": "65000:1", "name": "red", "description": "",
+                            "enforce_unique": True})
+
+    netbox.database_write(Database("input", vrfs={1: VRF(1, "65000:1", name="red")}))
+
+    assert json.loads(http.methods("POST")[0][2]["data"]) == \
+        {"name": "red", "description": "", "rd": "65000:1"}
+
+
 def test_written_fields(netbox, fake_netbox):
     netbox.database_write(Database(
         "input",

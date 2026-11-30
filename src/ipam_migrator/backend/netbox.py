@@ -637,7 +637,6 @@ class NetBox(BaseBackend):
                     # netbox will not accept a null description
                     "description": vrf.description if vrf.description else '',
                     "rd": vrf.rd,
-                    "status": "active",
                 },
                 self.vrf_get,
                 match_func,
