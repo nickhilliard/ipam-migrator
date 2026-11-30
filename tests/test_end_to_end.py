@@ -165,8 +165,6 @@ def test_ip_addresses_keep_their_mask(migrate, phpipam_data, fake_netbox):
         ["10.0.0.5/24", "10.0.0.6/24", "2001:db8::5/64"]
 
 
-@pytest.mark.xfail(reason="review #1: the same VLAN number in different L2 domains is "
-                          "merged into one VLAN", raises=AssertionError, strict=True)
 def test_same_vid_in_different_l2_domains(migrate, fake_phpipam, fake_netbox):
     fake_phpipam.add_l2domain(1, "default")
     fake_phpipam.add_l2domain(2, "Site B")

@@ -35,7 +35,8 @@ class VLAN(Object):
     def __init__(self,
                  vlan_id,
                  vid,
-                 name=None, description=None):
+                 name=None, description=None,
+                 group_id=None):
         '''
         VLAN object constructor.
         '''
@@ -43,6 +44,9 @@ class VLAN(Object):
         super().__init__(vlan_id, name, description)
 
         self.vid = int(vid)
+
+        # Grouping fields. A VID is only unique within its group.
+        self.group_id = int(group_id) if group_id is not None else None
 
 
     def __str__(self):
@@ -68,11 +72,6 @@ class VLAN(Object):
             "description": self.description,
 
             "vid": self.vid,
+
+            "group_id": self.group_id,
         }
-
-    def search_key(self):
-        '''
-        Define which field should return a search exact match
-        '''
-
-        return 'vid'

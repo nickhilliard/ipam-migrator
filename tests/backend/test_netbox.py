@@ -40,6 +40,7 @@ from ipam_migrator.db.database import Database
 from ipam_migrator.db.ip_address import IPAddress
 from ipam_migrator.db.prefix import Prefix
 from ipam_migrator.db.vlan import VLAN
+from ipam_migrator.db.vlan_group import VLANGroup
 from ipam_migrator.db.vrf import VRF
 from ipam_migrator.exception import APIGetError
 from ipam_migrator.exception import APIReadError
@@ -235,8 +236,6 @@ def test_existing_object_is_updated(netbox, fake_netbox):
     assert fake_netbox.all("vlans") == [dict(existing, name="new name")]
 
 
-@pytest.mark.xfail(reason="review #1: the same prefix in two VRFs is merged into one",
-                   raises=AssertionError, strict=True)
 def test_same_prefix_in_different_vrfs(netbox, fake_netbox):
     netbox.database_write(Database(
         "input",
@@ -252,8 +251,6 @@ def test_same_prefix_in_different_vrfs(netbox, fake_netbox):
         ["65000:1", "65000:2", "None"]
 
 
-@pytest.mark.xfail(reason="review #1: the same IP address in two VRFs is merged into one",
-                   raises=AssertionError, strict=True)
 def test_same_ip_address_in_different_vrfs(netbox, fake_netbox):
     netbox.database_write(Database(
         "input",
@@ -264,8 +261,6 @@ def test_same_ip_address_in_different_vrfs(netbox, fake_netbox):
     assert len(fake_netbox.all("ip-addresses")) == 2
 
 
-@pytest.mark.xfail(reason="review #1: an existing NetBox prefix in another VRF is overwritten",
-                   raises=AssertionError, strict=True)
 def test_existing_prefix_in_other_vrf_is_left_alone(netbox, fake_netbox):
     other_vrf = fake_netbox.seed("vrfs", name="other", rd="65000:99")
     existing = fake_netbox.seed("prefixes", prefix="10.0.0.0/24", vrf=other_vrf["id"],
@@ -275,6 +270,42 @@ def test_existing_prefix_in_other_vrf_is_left_alone(netbox, fake_netbox):
 
     assert fake_netbox.objects["prefixes"][existing["id"]] == existing
     assert len(fake_netbox.all("prefixes")) == 2
+
+
+def test_vlan_groups_get_unique_slugs(netbox, fake_netbox):
+    netbox.database_write(Database("input", vlan_groups={
+        2: VLANGroup(2, "Site B"),
+        3: VLANGroup(3, "site b!"),
+        4: VLANGroup(4, "!!!"),
+    }))
+
+    assert sorted(g["slug"] for g in fake_netbox.all("vlan-groups")) == \
+        ["site-b", "site-b-3", "vlan-group-4"]
+
+
+def test_rerun_reuses_vlan_groups(netbox, fake_netbox):
+    database = Database("input",
+                        vlan_groups={2: VLANGroup(2, "Site B")},
+                        vlans={1: VLAN(1, 100, group_id=2)})
+
+    netbox.database_write(database)
+    netbox.database_write(database)
+
+    group, = fake_netbox.all("vlan-groups")
+    vlan, = fake_netbox.all("vlans")
+    assert related_id(vlan, "group") == group["id"]
+
+
+def test_multiple_existing_matches_are_a_warning(netbox, fake_netbox, caplog):
+    first = fake_netbox.seed("vlans", vid=100, name="one")
+    second = fake_netbox.seed("vlans", vid=100, name="two")
+
+    with caplog.at_level(logging.WARNING):
+        netbox.database_write(Database("input", vlans={1: VLAN(1, 100, name="new")}))
+
+    assert "found 2 existing vlans" in caplog.text
+    assert fake_netbox.objects["vlans"][first["id"]]["name"] == "new"
+    assert fake_netbox.objects["vlans"][second["id"]] == second
 
 
 #

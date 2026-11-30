@@ -23,8 +23,12 @@ phpIPAM database backend.
 '''
 
 
-import requests
+import ipaddress
 import json
+import re
+import urllib.parse
+
+import requests
 
 from ipam_migrator.backend.base import BaseBackend
 
@@ -32,6 +36,7 @@ from ipam_migrator.db.database import Database
 from ipam_migrator.db.ip_address import IPAddress
 from ipam_migrator.db.prefix import Prefix
 from ipam_migrator.db.vlan import VLAN
+from ipam_migrator.db.vlan_group import VLANGroup
 from ipam_migrator.db.vrf import VRF
 
 from ipam_migrator.exception import APIGetError
@@ -206,7 +211,7 @@ class NetBox(BaseBackend):
         '''
 
         link = "/".join(args)
-        params = "&".join(["{}={}".format(k, v) for k, v in kwargs.items()])
+        params = urllib.parse.urlencode(kwargs)
         command = "{}/?{}".format(link, params)
 
         return self.api_get("{}/{}".format(self.api_endpoint, command))
@@ -369,9 +374,17 @@ class NetBox(BaseBackend):
 
         # pylint: disable=unused-variable
 
+        if database.vlan_groups:
+            vlan_groups_old = database.vlan_groups
+            vlan_groups_new, vlan_groups_old_to_new = self.vlan_groups_write(vlan_groups_old)
+        else:
+            vlan_groups_old = {}
+            vlan_groups_new = {}
+            vlan_groups_old_to_new = {}
+
         if database.vlans:
             vlans_old = database.vlans
-            vlans_new, vlans_old_to_new = self.vlans_write(vlans_old)
+            vlans_new, vlans_old_to_new = self.vlans_write(vlans_old, vlan_groups_old_to_new)
         else:
             vlans_old = {}
             vlans_new = {}
@@ -409,31 +422,42 @@ class NetBox(BaseBackend):
             ip_addresses_old_to_new = {}
 
 
+    # pylint: disable=too-many-arguments
     def obj_write(self,
                   obj_type,
                   obj_search_params,
                   obj_data,
                   obj_get_func,
-                  obj_search_index):
+                  obj_match_func):
         '''
         Write an Object to the API backend.
+
+        obj_search_params narrows the search for an equivalent object
+        that already exists on NetBox, and obj_match_func(obj) decides
+        whether a returned object is equivalent. Both have to take
+        every field that makes an object unique into account (e.g. the
+        VRF of a prefix), or distinct objects will overwrite each other.
         '''
 
         # Check if an equivalent object already exists on NetBox.
         # If there is one, we will overwrite its data and reuse its ID
         # with a PUT request, otherwise upload a new object using a POST request.
         current_objs = self.api_search("ipam", obj_type, **obj_search_params)
-        self.logger.debug("search for '{}' returned: '{}'".format(obj_search_params,current_objs))
+        self.logger.debug("search for '{}' returned: '{}'".format(obj_search_params, current_objs))
 
-        current_obj = None
-        for obj in current_objs:
-            # TODO: check IP addresses and prefixes for vrf match
-            response_token = str(obj[obj_search_index])
-            if obj_type == 'ip-addresses':
-                response_token = response_token.split("/")[0]
-            if response_token == str(obj_search_params[list(obj_search_params.keys())[0]]):
-                current_obj = obj
-                break
+        matching_objs = [obj for obj in current_objs if obj_match_func(obj)]
+
+        if len(matching_objs) > 1:
+            self.logger.warning(
+                "found {} existing {} matching {}, updating the first one (ID {})".format(
+                    len(matching_objs),
+                    obj_type,
+                    obj_search_params,
+                    matching_objs[0]["id"],
+                ),
+            )
+
+        current_obj = matching_objs[0] if matching_objs else None
 
         if current_obj:
             new_obj_data = self.api_put(
@@ -450,6 +474,27 @@ class NetBox(BaseBackend):
             self.logger.debug("wrote {}".format(new_obj))
 
         return new_obj
+
+
+    @staticmethod
+    def search_id(obj_id):
+        '''
+        Format an object ID as a search parameter value. NetBox matches
+        objects with no related object (e.g. the global VRF) using "null".
+        '''
+
+        return obj_id if obj_id is not None else "null"
+
+
+    @staticmethod
+    def slug_get(name, fallback):
+        '''
+        Make a NetBox slug from the given name, using fallback if the
+        name has no usable characters.
+        '''
+
+        slug = re.sub(r"[^a-z0-9_-]+", "-", str(name).lower()).strip("-")[:100]
+        return slug if slug else fallback
 
 
     def vrfs_write(self, vrfs):
@@ -476,7 +521,7 @@ class NetBox(BaseBackend):
                     "status": "active",
                 },
                 self.vrf_get,
-                vrf.search_key(),
+                lambda obj, vrf=vrf: str(obj["rd"]) == vrf.rd,
             )
 
             vrfs_new[new_vrf.id_get()] = new_vrf
@@ -489,12 +534,60 @@ class NetBox(BaseBackend):
         return (vrfs_new, vrfs_old_to_new)
 
 
-    def vlans_write(self, vlans):
+    def vlan_groups_write(self, vlan_groups):
         '''
-        Write a dictionary of VLAN objects to the API backend.
+        Write a dictionary of VLANGroup objects to the API backend.
+        '''
+
+        self.logger.info("Writing VLAN groups...")
+
+        count = 0
+
+        vlan_groups_new = dict()
+        vlan_groups_old_to_new = dict()
+
+        slugs = set()
+
+        for vlan_group in vlan_groups.values():
+            fallback = "vlan-group-{}".format(vlan_group.id_get())
+            slug = vlan_group.slug or self.slug_get(vlan_group.name, fallback)
+            # Two groups whose names make the same slug must stay separate.
+            if slug in slugs:
+                slug = "{}-{}".format(slug[:90], vlan_group.id_get())
+            slugs.add(slug)
+
+            new_vlan_group = self.obj_write(
+                "vlan-groups",
+                {"slug": slug},
+                {
+                    "name": vlan_group.name,
+                    "slug": slug,
+                    "description": vlan_group.description if vlan_group.description else '',
+                },
+                self.vlan_group_get,
+                lambda obj, slug=slug: obj["slug"] == slug,
+            )
+
+            vlan_groups_new[new_vlan_group.id_get()] = new_vlan_group
+            vlan_groups_old_to_new[vlan_group.id_get()] = new_vlan_group.id_get()
+
+            count += 1
+
+        self.logger.info("Wrote {} VLAN groups.".format(count))
+
+        return (vlan_groups_new, vlan_groups_old_to_new)
+
+
+    def vlans_write(self, vlans, vlan_groups_old_to_new=None):
+        '''
+        Write a dictionary of VLAN objects to the API backend,
+        using previously written VLANGroups to preserve reference
+        information.
         '''
 
         self.logger.info("Writing VLANs...")
+
+        vlan_groups_old_to_new = vlan_groups_old_to_new if vlan_groups_old_to_new else {}
 
         count = 0
 
@@ -502,17 +595,23 @@ class NetBox(BaseBackend):
         vlans_old_to_new = dict()
 
         for vlan in vlans.values():
+            group_id = vlan_groups_old_to_new[vlan.group_id] if vlan.group_id else None
+
             new_vlan = self.obj_write(
                 "vlans",
-                {"vid": vlan.vid},
+                {"vid": vlan.vid, "group_id": self.search_id(group_id)},
                 {
                     "name": vlan.name,
                     "description": vlan.description if vlan.description else '',
                     "vid": vlan.vid,
+                    "group": group_id,
                     "status": "active",
                 },
                 self.vlan_get,
-                vlan.search_key(),
+                lambda obj, vlan=vlan, group_id=group_id: (
+                    obj["vid"] == vlan.vid and
+                    NetBox.object_id_get(obj, "group") == group_id
+                ),
             )
 
             vlans_new[new_vlan.id_get()] = new_vlan
@@ -544,19 +643,25 @@ class NetBox(BaseBackend):
         prefixes_old_to_new = dict()
 
         for prefix in prefixes.values():
+            vlan_id = vlans_old_to_new[prefix.vlan_id] if prefix.vlan_id else None
+            vrf_id = vrfs_old_to_new[prefix.vrf_id] if prefix.vrf_id else None
+
             new_prefix = self.obj_write(
                 "prefixes",
-                {"q": str(prefix.prefix)},
+                {"prefix": str(prefix.prefix), "vrf_id": self.search_id(vrf_id)},
                 {
                     "description": prefix.description if prefix.description else '',
                     "prefix": str(prefix.prefix),
                     "is_pool": prefix.is_pool,
-                    "vlan": vlans_old_to_new[prefix.vlan_id] if prefix.vlan_id else None,
-                    "vrf": vrfs_old_to_new[prefix.vrf_id] if prefix.vrf_id else None,
+                    "vlan": vlan_id,
+                    "vrf": vrf_id,
                     "status": "active",
                 },
                 self.prefix_get,
-                prefix.search_key(),
+                lambda obj, prefix=prefix, vrf_id=vrf_id: (
+                    ipaddress.ip_network(obj["prefix"]) == prefix.prefix and
+                    NetBox.object_id_get(obj, "vrf") == vrf_id
+                ),
             )
 
             prefixes_new[new_prefix.id_get()] = new_prefix
@@ -586,20 +691,25 @@ class NetBox(BaseBackend):
         ip_addresses_old_to_new = dict()
 
         for ip_address in ip_addresses.values():
+            vrf_id = vrfs_old_to_new[ip_address.vrf_id] if ip_address.vrf_id else None
+
             new_ip_address = self.obj_write(
                 "ip-addresses",
-                {"q": str(ip_address.address)},
+                {"address": str(ip_address.address), "vrf_id": self.search_id(vrf_id)},
                 {
                     "description": ip_address.description if ip_address.description else '',
                     "address": str(ip_address.address),
                     "custom_fields": ip_address.custom_fields,
                     "dns_name": ip_address.hostname if ip_address.hostname else '',
                     "comments": ip_address.note if ip_address.note else '',
-                    "vrf": vrfs_old_to_new[ip_address.vrf_id] if ip_address.vrf_id else None,
+                    "vrf": vrf_id,
                     "status": "active",
                 },
                 self.ip_address_get,
-                ip_address.search_key(),
+                lambda obj, ip_address=ip_address, vrf_id=vrf_id: (
+                    ipaddress.ip_address(obj["address"].split("/")[0]) == ip_address.address and
+                    NetBox.object_id_get(obj, "vrf") == vrf_id
+                ),
             )
 
             ip_addresses_new[new_ip_address.id_get()] = new_ip_address
@@ -670,6 +780,21 @@ class NetBox(BaseBackend):
             data["vid"], # vid
             name=data["name"],
             description=data["description"],
+            group_id=NetBox.object_id_get(data, "group"),
+        )
+
+
+    @staticmethod
+    def vlan_group_get(data):
+        '''
+        Get a VLANGroup object from the given data dictionary.
+        '''
+
+        return VLANGroup(
+            data["id"], # vlan_group_id
+            data["name"], # name
+            description=data["description"],
+            slug=data["slug"],
         )
 
 

@@ -34,6 +34,7 @@ from ipam_migrator.db.ip_address import IPAddress
 from ipam_migrator.db.object import Object
 from ipam_migrator.db.prefix import Prefix
 from ipam_migrator.db.vlan import VLAN
+from ipam_migrator.db.vlan_group import VLANGroup
 from ipam_migrator.db.vrf import VRF
 
 from ipam_migrator.exception import APIOptionsError
@@ -105,6 +106,10 @@ class PhpIPAM(BaseBackend):
 
 
     # pylint: disable=too-many-public-methods
+
+
+    # ID of the phpIPAM default L2 domain, which always exists.
+    DEFAULT_L2_DOMAIN_ID = 1
 
 
     # pylint: disable=too-many-arguments
@@ -308,7 +313,10 @@ class PhpIPAM(BaseBackend):
         else:
             ip_addresses = None
 
-        vlans = self.vlans_read() if read_vlans else None
+        # L2 domains are read with VLANs, as a VID is only unique within
+        # its L2 domain.
+        vlan_groups = self.vlan_groups_read() if read_vlans else None
+        vlans = self.vlans_read(vlan_groups) if read_vlans else None
         vrfs = self.vrfs_read() if read_vrfs else None
 
         return Database(
@@ -317,6 +325,7 @@ class PhpIPAM(BaseBackend):
             prefixes=prefixes, # phpIPAM: Subnets
             vlans=vlans,
             vrfs=vrfs,
+            vlan_groups=vlan_groups, # phpIPAM: L2 domains
         )
 
 
@@ -407,11 +416,48 @@ class PhpIPAM(BaseBackend):
         return ip_addresses
 
 
-    def vlans_read(self):
+    def vlan_groups_read(self):
         '''
-        Read a dictionary of VLAN objects from the API backend.
+        Read a dictionary of VLANGroup objects (phpIPAM: L2 domains)
+        from the API backend.
+
+        The phpIPAM default L2 domain is not included: VLANs in it are
+        not put in a VLAN group.
         '''
 
+        vlan_groups = {}
+
+        self.logger.info("Searching for L2 domains...")
+
+        try:
+            domains = self.api_read("l2domains")
+        except APIReadError as err:
+            self.logger.warning(
+                "unable to read L2 domains ({}), "
+                "all VLANs will be treated as being in the default L2 domain".format(err),
+            )
+            return vlan_groups
+
+        for data in domains:
+            if int(data["id"]) == self.DEFAULT_L2_DOMAIN_ID:
+                continue
+
+            vlan_group = self.vlan_group_get(data)
+            vlan_groups[vlan_group.id_get()] = vlan_group
+            self.logger.debug("found {}".format(vlan_group))
+
+        self.logger.info("Found {} non-default L2 domains.".format(len(vlan_groups)))
+
+        return vlan_groups
+
+
+    def vlans_read(self, vlan_groups=None):
+        '''
+        Read a dictionary of VLAN objects from the API backend,
+        using previously read VLANGroups (phpIPAM: L2 domains).
+        '''
+
+        vlan_groups = vlan_groups if vlan_groups is not None else {}
         vlans = {}
 
         self.logger.info("Searching for VLANs...")
@@ -424,7 +470,7 @@ class PhpIPAM(BaseBackend):
         if "GET" in self.api_controller_methods("vlans")[("vlans",)]:
             for data in self.api_read("vlans"):
                 i = data["id"]
-                vlans[i] = self.vlan_get(data)
+                vlans[i] = self.vlan_get(data, vlan_groups)
                 self.logger.debug("found {}".format(vlans[i]))
 
         else:
@@ -435,7 +481,7 @@ class PhpIPAM(BaseBackend):
 
             for i in range(1, 4095):
                 try:
-                    vlans[i] = self.vlan_get(self.api_read("vlans", i))
+                    vlans[i] = self.vlan_get(self.api_read("vlans", i), vlan_groups)
                     self.logger.debug("found {}".format(vlans[i]))
                 except APIReadError as err:
                     if err.api_message == "Vlan not found":
@@ -573,17 +619,39 @@ class PhpIPAM(BaseBackend):
 
 
     @staticmethod
-    def vlan_get(data):
+    def vlan_group_get(data):
+        '''
+        Get a VLANGroup object from the given L2 domain data dictionary.
+        '''
+
+        return VLANGroup(
+            data["id"], # vlan_group_id
+            name=data["name"],
+            description=data["description"],
+        )
+
+
+    @staticmethod
+    def vlan_get(data, vlan_groups=None):
         '''
         Get a VLAN object from the given data dictionary.
+
+        domainId (L2 domain identifier, default 1 - default domain) is
+        used as the VLAN group, if that L2 domain is in vlan_groups.
         '''
+
+        domain_id = data.get("domainId")
+        if domain_id is not None and vlan_groups and int(domain_id) in vlan_groups:
+            group_id = int(domain_id)
+        else:
+            group_id = None
 
         return VLAN(
             data["id"], # vlan_id
             data["number"], # vid
             name=data["name"],
             description=data["description"],
-            # Unused: domainId - L2 domain identifier (default 1 – default domain)
+            group_id=group_id,
         )
 
 

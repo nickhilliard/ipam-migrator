@@ -42,7 +42,8 @@ class Database(object):
                  ip_addresses=None,
                  prefixes=None,
                  vlans=None,
-                 vrfs=None):
+                 vrfs=None,
+                 vlan_groups=None):
         '''
         Database object constructor.
         '''
@@ -52,6 +53,7 @@ class Database(object):
         self.ip_addresses = copy.deepcopy(ip_addresses) if ip_addresses is not None else dict()
         self.prefixes = copy.deepcopy(prefixes) if prefixes is not None else dict()
         self.vlans = copy.deepcopy(vlans) if vlans is not None else dict()
+        self.vlan_groups = copy.deepcopy(vlan_groups) if vlan_groups is not None else dict()
         self.vrfs = copy.deepcopy(vrfs) if vrfs is not None else dict()
 
 
@@ -67,6 +69,7 @@ class Database(object):
                 "ip_addresses": [ip.as_dict() for ip in self.ip_addresses.values()],
                 "prefixes": [prefix.as_dict() for prefix in self.prefixes.values()],
                 "vlans": [vlans.as_dict() for vlans in self.vlans.values()],
+                "vlan_groups": [group.as_dict() for group in self.vlan_groups.values()],
                 "vrfs": [vrf.as_dict() for vrf in self.vrfs.values()],
             },
         )

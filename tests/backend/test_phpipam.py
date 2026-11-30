@@ -338,3 +338,40 @@ def test_vrf_get():
     vrf = PhpIPAM.vrf_get({"id": "2", "rd": "65000:2", "name": "red", "description": "d"})
 
     assert (vrf.id_get(), vrf.rd, vrf.name, vrf.description) == (2, "65000:2", "red", "d")
+
+
+#
+# L2 domains (VLAN groups)
+#
+
+
+def test_l2_domains_are_read_as_vlan_groups(phpipam, fake_phpipam):
+    fake_phpipam.add_l2domain(1, "default")
+    fake_phpipam.add_l2domain(2, "Site B", description="second site")
+
+    vlan_groups = phpipam.vlan_groups_read()
+
+    assert [(g.id_get(), g.name, g.description) for g in vlan_groups.values()] == \
+        [(2, "Site B", "second site")]
+
+
+def test_unreadable_l2_domains_are_a_warning(phpipam, fake_phpipam, caplog):
+    fake_phpipam.errors["l2domains"] = (500, "no l2domains controller")
+
+    with caplog.at_level(logging.WARNING):
+        assert phpipam.vlan_groups_read() == {}
+
+    assert "no l2domains controller" in caplog.text
+
+
+@pytest.mark.parametrize("domain_id, group_id", [("1", None), ("2", 2), ("7", None), (None, None)])
+def test_vlan_get_group(domain_id, group_id):
+    '''
+    VLANs get the group of their L2 domain, unless it's the default
+    domain or a domain that wasn't read.
+    '''
+
+    groups = {2: PhpIPAM.vlan_group_get({"id": "2", "name": "Site B", "description": None})}
+    data = {"id": "7", "number": "300", "name": "v", "description": None, "domainId": domain_id}
+
+    assert PhpIPAM.vlan_get(data, groups).group_id == group_id
