@@ -162,6 +162,35 @@ def test_ip_addresses_are_in_the_vrf_of_their_subnet(migrate, fake_phpipam, fake
     assert vrfs_by_name == {"global.example.com": None, "customer.example.com": vrf["id"]}
 
 
+def test_migration_with_missing_references(migrate, fake_phpipam, fake_netbox, caplog):
+    '''
+    Subnets pointing to a VLAN or VRF that doesn't exist (any more) don't
+    stop the migration. A subnet in a missing VRF is skipped with its
+    addresses; one in a missing VLAN is written without it.
+    '''
+
+    fake_phpipam.add_vrf(1, "65000:1")
+    fake_phpipam.add_vlan(1, 100)
+    fake_phpipam.add_section(1)
+    fake_phpipam.add_subnet(10, 1, "10.0.0.0", 24, vlan_id=7)
+    fake_phpipam.add_subnet(11, 1, "10.1.0.0", 24, vrf_id=9)
+    fake_phpipam.add_subnet(12, 1, "10.2.0.0", 24, vlan_id=1, vrf_id=1)
+    fake_phpipam.add_address(100, 10, "10.0.0.5")
+    fake_phpipam.add_address(110, 11, "10.1.0.5")
+    fake_phpipam.add_address(120, 12, "10.2.0.5")
+
+    migrate()
+
+    prefixes = {p["prefix"]: p for p in fake_netbox.all("prefixes")}
+    assert sorted(prefixes) == ["10.0.0.0/24", "10.2.0.0/24"]
+    assert prefixes["10.0.0.0/24"]["vlan"] is None
+    assert prefixes["10.2.0.0/24"]["vlan"] is not None
+    assert sorted(ip["address"] for ip in fake_netbox.all("ip-addresses")) == \
+        ["10.0.0.5/24", "10.2.0.5/24"]
+    assert "Skipped 1 prefixes" in caplog.text
+    assert "Skipped 1 IP addresses" in caplog.text
+
+
 def test_migration_without_subnets(migrate, fake_phpipam, fake_netbox):
     '''
     Sections without subnets ("No subnets found") are not an error.

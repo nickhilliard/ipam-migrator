@@ -487,8 +487,6 @@ def test_missing_references_are_written_as_none(netbox, fake_netbox):
     assert prefix["vlan"] is None and prefix["vrf"] is None
 
 
-@pytest.mark.xfail(reason="review #5: a prefix referencing a VLAN that wasn't read aborts "
-                          "the migration halfway", raises=KeyError, strict=True)
 def test_unknown_vlan_reference_does_not_abort(netbox, fake_netbox, caplog):
     with caplog.at_level(logging.WARNING):
         netbox.database_write(Database(
@@ -502,6 +500,77 @@ def test_unknown_vlan_reference_does_not_abort(netbox, fake_netbox, caplog):
     assert prefixes["10.0.0.0/24"]["vlan"] is None
     assert prefixes["10.1.0.0/24"]["vlan"] is not None
     assert "10.0.0.0/24" in caplog.text
+
+
+def test_unknown_vrf_reference_skips_prefix(netbox, fake_netbox, caplog):
+    '''
+    Written without its VRF, the prefix would overwrite the global one.
+    '''
+
+    existing = fake_netbox.seed("prefixes", prefix="10.0.0.0/24", description="global")
+
+    with caplog.at_level(logging.WARNING):
+        netbox.database_write(Database(
+            "input",
+            vrfs={1: VRF(1, "65000:1")},
+            prefixes={1: Prefix(1, "10.0.0.0/24", vrf_id=99, description="lost"),
+                      2: Prefix(2, "10.1.0.0/24", vrf_id=1)},
+        ))
+
+    prefixes = fake_netbox.all("prefixes")
+    assert sorted(p["prefix"] for p in prefixes) == ["10.0.0.0/24", "10.1.0.0/24"]
+    assert fake_netbox.objects["prefixes"][existing["id"]] == existing
+    assert "skipping prefix 10.0.0.0/24 with description 'lost'" in caplog.text
+    assert "Skipped 1 prefixes" in caplog.text
+
+
+def test_unknown_vrf_reference_skips_ip_address(netbox, fake_netbox, caplog):
+    existing = fake_netbox.seed("ip-addresses", address="10.0.0.5/24", dns_name="global")
+
+    with caplog.at_level(logging.WARNING):
+        netbox.database_write(Database(
+            "input",
+            vrfs={1: VRF(1, "65000:1")},
+            ip_addresses={1: IPAddress(1, "10.0.0.5/24", vrf_id=99, hostname="lost"),
+                          2: IPAddress(2, "10.0.0.6/24", vrf_id=1)},
+        ))
+
+    addresses = fake_netbox.all("ip-addresses")
+    assert sorted(ip["address"] for ip in addresses) == ["10.0.0.5/24", "10.0.0.6/24"]
+    assert fake_netbox.objects["ip-addresses"][existing["id"]] == existing
+    assert "skipping IP address 10.0.0.5/24" in caplog.text
+    assert "Skipped 1 IP addresses" in caplog.text
+
+
+def test_unknown_vlan_group_reference_skips_vlan(netbox, fake_netbox, caplog):
+    '''
+    Written without its group, the VLAN would overwrite the ungrouped
+    one. A prefix in the skipped VLAN is written without a VLAN.
+    '''
+
+    existing = fake_netbox.seed("vlans", vid=100, name="ungrouped")
+
+    with caplog.at_level(logging.WARNING):
+        netbox.database_write(Database(
+            "input",
+            vlans={1: VLAN(1, 100, name="lost", group_id=99), 2: VLAN(2, 200)},
+            prefixes={1: Prefix(1, "10.0.0.0/24", vlan_id=1)},
+        ))
+
+    assert sorted(v["vid"] for v in fake_netbox.all("vlans")) == [100, 200]
+    assert fake_netbox.objects["vlans"][existing["id"]] == existing
+    prefix, = fake_netbox.all("prefixes")
+    assert prefix["vlan"] is None
+    assert "skipping VLAN 100 with name 'lost'" in caplog.text
+    assert "Skipped 1 VLANs" in caplog.text
+
+
+def test_no_skipped_warning_when_nothing_is_skipped(netbox, fake_netbox, caplog):
+    # pylint: disable=unused-argument
+    with caplog.at_level(logging.WARNING):
+        netbox.database_write(sample_database())
+
+    assert not caplog.records
 
 
 #

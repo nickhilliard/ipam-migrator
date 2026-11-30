@@ -558,6 +558,37 @@ class NetBox(BaseBackend):
         return (vrfs_new, vrfs_old_to_new)
 
 
+    @staticmethod
+    def new_id_get(old_id, old_to_new):
+        '''
+        Map the input ID of a referenced object to its NetBox ID.
+
+        Returns (new_id, found). new_id is None if there is no reference
+        (old_id is None or 0) or if the referenced object wasn't
+        written (found is False).
+        '''
+
+        if not old_id:
+            return (None, True)
+        if old_id in old_to_new:
+            return (old_to_new[old_id], True)
+        return (None, False)
+
+
+    def written_log(self, obj_type, count, skipped):
+        '''
+        Log how many objects of a type were written, and skipped.
+        '''
+
+        self.logger.info("Wrote {} {}.".format(count, obj_type))
+        if skipped:
+            self.logger.warning(
+                "Skipped {} {} with missing references, see the warnings above.".format(
+                    skipped, obj_type,
+                ),
+            )
+
+
     def ip_address_netbox_address(self, ip_address):
         '''
         The address to write to NetBox for an IPAddress: the address
@@ -663,12 +694,23 @@ class NetBox(BaseBackend):
         vlan_groups_old_to_new = vlan_groups_old_to_new if vlan_groups_old_to_new else {}
 
         count = 0
+        skipped = 0
 
         vlans_new = dict()
         vlans_old_to_new = dict()
 
         for vlan in vlans.values():
-            group_id = vlan_groups_old_to_new[vlan.group_id] if vlan.group_id else None
+            group_id, found = self.new_id_get(vlan.group_id, vlan_groups_old_to_new)
+            if not found:
+                # Without its group, the VLAN could overwrite an ungrouped
+                # VLAN with the same VID.
+                self.logger.warning(
+                    "skipping {}: its VLAN group (input ID {}) was not written".format(
+                        vlan, vlan.group_id,
+                    ),
+                )
+                skipped += 1
+                continue
 
             new_vlan = self.obj_write(
                 "vlans",
@@ -692,7 +734,7 @@ class NetBox(BaseBackend):
 
             count += 1
 
-        self.logger.info("Wrote {} VLANs.".format(count))
+        self.written_log("VLANs", count, skipped)
 
         return (vlans_new, vlans_old_to_new)
 
@@ -711,13 +753,30 @@ class NetBox(BaseBackend):
         self.logger.info("Writing prefixes...")
 
         count = 0
+        skipped = 0
 
         prefixes_new = dict()
         prefixes_old_to_new = dict()
 
         for prefix in prefixes.values():
-            vlan_id = vlans_old_to_new[prefix.vlan_id] if prefix.vlan_id else None
-            vrf_id = vrfs_old_to_new[prefix.vrf_id] if prefix.vrf_id else None
+            vrf_id, found = self.new_id_get(prefix.vrf_id, vrfs_old_to_new)
+            if not found:
+                # Without its VRF, the prefix could overwrite a global prefix.
+                self.logger.warning(
+                    "skipping {}: its VRF (input ID {}) was not written".format(
+                        prefix, prefix.vrf_id,
+                    ),
+                )
+                skipped += 1
+                continue
+
+            vlan_id, found = self.new_id_get(prefix.vlan_id, vlans_old_to_new)
+            if not found:
+                self.logger.warning(
+                    "writing {} without a VLAN: its VLAN (input ID {}) was not written".format(
+                        prefix, prefix.vlan_id,
+                    ),
+                )
 
             new_prefix = self.obj_write(
                 "prefixes",
@@ -742,7 +801,7 @@ class NetBox(BaseBackend):
 
             count += 1
 
-        self.logger.info("Wrote {} prefixes.".format(count))
+        self.written_log("prefixes", count, skipped)
 
         return (prefixes_new, prefixes_old_to_new)
 
@@ -759,12 +818,22 @@ class NetBox(BaseBackend):
         self.logger.info("Writing IP addresses...")
 
         count = 0
+        skipped = 0
 
         ip_addresses_new = dict()
         ip_addresses_old_to_new = dict()
 
         for ip_address in ip_addresses.values():
-            vrf_id = vrfs_old_to_new[ip_address.vrf_id] if ip_address.vrf_id else None
+            vrf_id, found = self.new_id_get(ip_address.vrf_id, vrfs_old_to_new)
+            if not found:
+                # Without its VRF, the address could overwrite a global address.
+                self.logger.warning(
+                    "skipping {}: its VRF (input ID {}) was not written".format(
+                        ip_address, ip_address.vrf_id,
+                    ),
+                )
+                skipped += 1
+                continue
 
             new_ip_address = self.obj_write(
                 "ip-addresses",
@@ -790,7 +859,7 @@ class NetBox(BaseBackend):
 
             count += 1
 
-        self.logger.info("Wrote {} IP addresses.".format(count))
+        self.written_log("IP addresses", count, skipped)
 
         return (ip_addresses_new, ip_addresses_old_to_new)
 
