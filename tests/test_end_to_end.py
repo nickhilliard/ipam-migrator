@@ -159,6 +159,25 @@ def test_migration_rerun_updates_changed_objects(migrate, phpipam_data, fake_net
             for method, _, kwargs in rerun_writes] == [("PUT", "new description")]
 
 
+def test_migration_with_string_values(migrate, phpipam_data, fake_netbox):
+    '''
+    Older phpIPAM versions return IDs and numbers as strings.
+    '''
+
+    migrate()
+    expected = {kind: [dict(obj) for obj in fake_netbox.all(kind)] for kind in fake_netbox.objects}
+    fake_netbox.objects = {kind: {} for kind in fake_netbox.objects}
+    phpipam_data.stringify()
+
+    migrate()
+
+    for kind, objs in expected.items():
+        assert [{k: v for k, v in obj.items() if k != "id" and not isinstance(v, dict)}
+                for obj in objs] == \
+            [{k: v for k, v in obj.items() if k != "id" and not isinstance(v, dict)}
+             for obj in fake_netbox.all(kind)], kind
+
+
 def test_ip_addresses_are_in_the_vrf_of_their_subnet(migrate, fake_phpipam, fake_netbox):
     '''
     The same address in a global subnet and a VRF subnet becomes two

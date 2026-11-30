@@ -138,7 +138,9 @@ class FakePhpIPAM:
 
     routes maps a controller path (e.g. "sections/1/subnets") to the
     "data" to return. Paths not in routes answer with errors[path], or
-    a 404 error. phpIPAM returns IDs and numbers as strings.
+    a 404 error. Objects are built as phpIPAM 1.9 returns them: IDs,
+    numbers and flags as JSON numbers, masks and strict mode as strings
+    (older versions returned more of them as strings).
     '''
 
     def __init__(self):
@@ -244,65 +246,93 @@ class FakePhpIPAM:
     # the routes that list it, and to its own "<controller>/<id>" route.
     #
 
+    def stringify(self):
+        '''
+        Turn every number in the routes into a string, as older phpIPAM
+        versions (and PHP without native types from MySQL) return them.
+        '''
+
+        for data in self.routes.values():
+            for obj in (data if isinstance(data, list) else [data]):
+                for key, value in obj.items():
+                    if isinstance(value, int) and not isinstance(value, bool):
+                        obj[key] = str(value)
+
     def _append(self, path, obj):
         self.routes.setdefault(path, []).append(obj)
 
     def add_section(self, section_id, name="Section", **fields):
         # pylint: disable=missing-function-docstring
         obj = {
-            "id": str(section_id), "name": name, "description": None,
-            "masterSection": "0", "permissions": "{}", "strictMode": "1",
-            "subnetOrdering": "default", "order": None, "DNS": None,
+            "id": section_id, "name": name, "description": None,
+            "masterSection": 0, "permissions": "{}", "strictMode": "1",
+            "subnetOrdering": None, "order": None, "editDate": None, "showSubnet": 1,
+            "showVLAN": 0, "showVRF": 0, "showSupernetOnly": 0, "DNS": None,
         }
         obj.update(fields)
         self._append("sections", obj)
         return obj
 
+    @staticmethod
+    def _subnet(subnet_id, section_id, subnet, mask, description, **fields):
+        '''
+        A subnet as phpIPAM 1.9 lists it: IDs, flags and the VLAN and VRF
+        IDs as numbers (0 for none), the mask as a string.
+        '''
+
+        obj = {
+            "id": subnet_id, "subnet": subnet, "mask": None if mask is None else str(mask),
+            "sectionId": section_id, "description": description, "linked_subnet": None,
+            "firewallAddressObject": None, "vrfId": 0, "masterSubnetId": 0,
+            "allowRequests": 0, "vlanId": 0, "showName": 0, "device": 0, "permissions": "{}",
+            "pingSubnet": 0, "discoverSubnet": 0, "resolveDNS": 0, "DNSrecursive": 0,
+            "DNSrecords": 0, "nameserverId": 0, "scanAgent": None, "customer_id": None,
+            "isFolder": 0, "isFull": 0, "isPool": 0, "tag": 2, "threshold": 0,
+            "location": None, "editDate": None, "lastScan": None, "lastDiscovery": None,
+        }
+        obj.update(fields)
+        return obj
+
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     def add_subnet(self, subnet_id, section_id, subnet, mask,
-                   vlan_id="0", vrf_id="0", description=None):
+                   vlan_id=0, vrf_id=0, description=None, **fields):
         # pylint: disable=missing-function-docstring
-        obj = {
-            "id": str(subnet_id), "sectionId": str(section_id),
-            "subnet": subnet, "mask": None if mask is None else str(mask),
-            "description": description,
-            "vlanId": None if vlan_id is None else str(vlan_id),
-            "vrfId": None if vrf_id is None else str(vrf_id),
-            "isFolder": "0",
-        }
+        obj = self._subnet(subnet_id, section_id, subnet, mask, description,
+                           vlanId=vlan_id, vrfId=vrf_id, **fields)
         self._append("sections/{}/subnets".format(section_id), obj)
         return obj
 
-    def add_folder(self, folder_id, section_id, name, subnet=None, mask=None):
+    def add_folder(self, folder_id, section_id, name, subnet="0.0.0.0", mask=""):
         '''
         A folder: phpIPAM lists folders with the subnets of a section,
-        with isFolder set, and their name as the description.
+        with isFolder set, their name as the description, and subnet
+        "0.0.0.0" with an empty mask.
         '''
 
-        obj = {
-            "id": str(folder_id), "sectionId": str(section_id),
-            "subnet": subnet, "mask": mask, "description": name,
-            "vlanId": "0", "vrfId": "0", "isFolder": "1",
-        }
+        obj = self._subnet(folder_id, section_id, subnet, mask, name, isFolder=1)
         self._append("sections/{}/subnets".format(section_id), obj)
         return obj
 
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     def add_address(self, address_id, subnet_id, ip,
-                    description=None, hostname=None, note=None):
+                    description=None, hostname=None, note=None, **fields):
         # pylint: disable=missing-function-docstring
         obj = {
-            "id": str(address_id), "subnetId": str(subnet_id), "ip": ip,
-            "description": description, "hostname": hostname, "note": note,
+            "id": address_id, "subnetId": subnet_id, "ip": ip, "is_gateway": 0,
+            "description": description, "hostname": hostname, "mac": None, "owner": None,
+            "tag": 2, "deviceId": None, "location": None, "port": None, "note": note,
+            "lastSeen": "1970-01-01 00:00:01", "excludePing": 0, "PTRignore": 0, "PTR": 0,
+            "firewallAddressObject": None, "editDate": None, "customer_id": None,
         }
+        obj.update(fields)
         self._append("subnets/{}/addresses".format(subnet_id), obj)
         return obj
 
     def add_vlan(self, vlan_id, number, name=None, domain_id=1, description=None):
         # pylint: disable=missing-function-docstring
         obj = {
-            "id": str(vlan_id), "number": str(number), "name": name,
-            "description": description, "domainId": str(domain_id),
+            "id": vlan_id, "domainId": domain_id, "name": name, "number": number,
+            "description": description, "editDate": None, "customer_id": None,
         }
         self._append("vlans", obj)
         self.routes["vlans/{}".format(vlan_id)] = obj
@@ -310,14 +340,15 @@ class FakePhpIPAM:
 
     def add_vrf(self, vrf_id, rd, name="VRF", description=None):
         # pylint: disable=missing-function-docstring
-        obj = {"id": str(vrf_id), "rd": rd, "name": name, "description": description}
+        obj = {"id": vrf_id, "name": name, "rd": rd, "description": description,
+               "sections": None, "editDate": None, "customer_id": None}
         self._append("vrfs", obj)
         self.routes["vrfs/{}".format(vrf_id)] = obj
         return obj
 
     def add_l2domain(self, domain_id, name, description=None):
         # pylint: disable=missing-function-docstring
-        obj = {"id": str(domain_id), "name": name, "description": description}
+        obj = {"id": domain_id, "name": name, "description": description, "sections": None}
         self._append("l2domains", obj)
         return obj
 
