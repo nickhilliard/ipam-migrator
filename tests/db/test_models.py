@@ -148,13 +148,14 @@ def test_as_dict_contents():
     assert Prefix(3, "10.0.0.0/24", is_pool=True, description="d",
                   vlan_id=1, vrf_id=2).as_dict() == {
                       "id": 3, "prefix": "10.0.0.0/24", "family": 4, "is_pool": True,
-                      "description": "d", "vlan_id": 1, "vrf_id": 2,
+                      "description": "d", "vlan_id": 1, "vrf_id": 2, "section_id": None,
                   }
     assert IPAddress(4, "2001:db8::1", description="d", custom_fields={"a": 1},
                      hostname="h", note="n", vrf_id=2).as_dict() == {
                          "id": 4, "address": "2001:db8::1", "prefix_length": None,
                          "family": 6, "description": "d",
                          "custom_fields": {"a": 1}, "hostname": "h", "note": "n", "vrf_id": 2,
+                         "prefix_id": None,
                      }
 
 
@@ -246,3 +247,82 @@ def test_vrf_without_rd(rd):
 def test_vrf_rd_is_stripped():
     # pylint: disable=missing-function-docstring
     assert VRF(1, " 65000:1 ").rd == "65000:1"
+
+
+#
+# Objects that would be merged
+#
+
+
+def test_no_conflicts():
+    # pylint: disable=missing-function-docstring
+    database = Database(
+        "input",
+        vrfs={1: VRF(1, "65000:1", name="red")},
+        prefixes={1: Prefix(1, "10.0.0.0/24"), 2: Prefix(2, "10.0.0.0/24", vrf_id=1),
+                  3: Prefix(3, "10.0.0.0/25")},
+        ip_addresses={1: IPAddress(1, "10.0.0.5/24"), 2: IPAddress(2, "10.0.0.5/24", vrf_id=1),
+                      3: IPAddress(3, "10.0.0.6/24")},
+    )
+
+    assert not database.conflicts()
+
+
+def test_prefix_conflict():
+    '''
+    The same prefix outside a VRF in different sections. VRF ID 0 is
+    phpIPAM's "no VRF".
+    '''
+
+    database = Database("input", prefixes={
+        10: Prefix(10, "10.0.0.0/24", description="Customer A LAN", section_id=1),
+        20: Prefix(20, "10.0.0.0/24", description="Customer B LAN", section_id=2, vrf_id=0),
+    })
+
+    assert database.conflicts() == [
+        "prefix 10.0.0.0/24 in the global table: 2 input prefixes: "
+        "ID 10 (section 1) 'Customer A LAN'; ID 20 (section 2) 'Customer B LAN'",
+    ]
+
+
+def test_ip_address_conflict_ignores_prefix_length():
+    # pylint: disable=missing-function-docstring
+    database = Database(
+        "input",
+        vrfs={1: VRF(1, "65000:1", name="red")},
+        ip_addresses={1: IPAddress(1, "10.0.0.5/16", vrf_id=1, prefix_id=7),
+                      2: IPAddress(2, "10.0.0.5/24", vrf_id=1, prefix_id=8, description="web")},
+    )
+
+    assert database.conflicts() == [
+        "IP address 10.0.0.5 in VRF 'red' (RD 65000:1): 2 input addresses: "
+        "ID 1 (prefix 7); ID 2 (prefix 8) 'web'",
+    ]
+
+
+@pytest.mark.parametrize("vrfs, text", [
+    ({1: VRF(1, None, name="blue")}, "VRF 'blue'"),
+    ({1: VRF(1, "65000:9")}, "VRF ID 1 (RD 65000:9)"),
+    ({}, "VRF ID 1"),
+])
+def test_conflict_vrf_text(vrfs, text):
+    # pylint: disable=missing-function-docstring
+    database = Database("input", vrfs=vrfs, prefixes={
+        1: Prefix(1, "10.0.0.0/24", vrf_id=1), 2: Prefix(2, "10.0.0.0/24", vrf_id=1),
+    })
+
+    assert database.conflicts()[0].startswith("prefix 10.0.0.0/24 in {}: ".format(text))
+
+
+def test_several_conflicts():
+    # pylint: disable=missing-function-docstring
+    database = Database(
+        "input",
+        prefixes={i: Prefix(i, "10.0.{}.0/24".format(i // 2)) for i in range(4)},
+        ip_addresses={1: IPAddress(1, "10.0.0.5"), 2: IPAddress(2, "10.0.0.5"),
+                      3: IPAddress(3, "10.0.0.5")},
+    )
+
+    conflicts = database.conflicts()
+    assert len(conflicts) == 3
+    assert conflicts[2].startswith("IP address 10.0.0.5 in the global table: 3 input addresses")

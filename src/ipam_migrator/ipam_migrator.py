@@ -36,6 +36,7 @@ from ipam_migrator.backend.base import DEFAULT_TIMEOUT
 from ipam_migrator.backend.netbox import NetBox
 from ipam_migrator.backend.phpipam import PhpIPAM
 from ipam_migrator.exception import IpamMigratorError
+from ipam_migrator.exception import MergeConflictError
 
 
 # Backend types: the backend class, and the authentication method it is
@@ -116,7 +117,7 @@ def main(argv=None):
     writing failed. Invalid arguments exit with status 2.
     '''
 
-    # pylint: disable=too-many-locals,too-many-statements
+    # pylint: disable=too-many-locals,too-many-statements,too-many-branches
 
     args, endpoints = args_parse(argv)
 
@@ -167,7 +168,16 @@ def main(argv=None):
             if "output" in endpoints:
                 logger.info("dry run: not writing to %s", endpoints["output"].url)
 
-        else:
+        # Input objects that would be merged into one output object (e.g.
+        # overlapping address space in different phpIPAM sections) stop
+        # the migration before anything is written.
+        conflicts = input_database.conflicts()
+        for message in conflicts:
+            logger.error("would be merged: %s", message)
+        if conflicts:
+            raise MergeConflictError(len(conflicts))
+
+        if not args.dry_run:
             # Connect to the output API endpoint, and write the input database to it.
             output_backend = backend_create(logger, endpoints["output"])
             backends.append(output_backend)

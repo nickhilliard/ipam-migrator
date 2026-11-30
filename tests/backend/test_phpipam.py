@@ -650,3 +650,19 @@ def test_html_403_renews_the_token(phpipam, fake_phpipam, http):
 
     assert phpipam.api_read("sections")
     assert fake_phpipam.logins == 2
+
+
+def test_section_and_prefix_ids(phpipam, fake_phpipam):
+    '''
+    Prefixes know their section, and addresses their prefix (subnet), for
+    messages about objects that would be merged.
+    '''
+
+    fake_phpipam.add_section(3)
+    fake_phpipam.add_subnet(10, 3, "10.0.0.0", 24)
+    fake_phpipam.add_address(100, 10, "10.0.0.5")
+
+    database = phpipam.database_read(read_vlans=False, read_vrfs=False)
+
+    assert [p.section_id for p in database.prefixes.values()] == [3]
+    assert [ip.prefix_id for ip in database.ip_addresses.values()] == [10]

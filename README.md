@@ -288,6 +288,39 @@ ipam-migrator \
 
 `--input-secret` and `--output-secret` take precedence over the environment variables.
 
+### Overlapping address space
+
+phpIPAM allows the same subnet more than once outside a VRF, e.g. in
+different sections (such as one section per customer), and the same
+address in more than one subnet. NetBox doesn't: within a VRF (and in the
+global table, by default), a prefix or an IP address exists only once, so
+these would be merged into one NetBox object, keeping the data of only one
+of them.
+
+So before writing anything, ipam-migrator checks the input for prefixes
+with the same prefix in the same VRF, and IP addresses with the same
+address in the same VRF. If it finds any, it logs each one as an error,
+with the phpIPAM IDs of the subnets or addresses involved (and their
+sections or subnets, and descriptions), writes nothing, and exits with
+status 1. `--dry-run` does the same check, so run it first to get the
+list:
+
+    ... [ERROR] would be merged: prefix 10.0.0.0/24 in the global table: 2 input prefixes: ID 10 (section 1) 'Customer A LAN'; ID 20 (section 2) 'Customer B LAN'
+
+Fix these in phpIPAM, so that phpIPAM stays the source of truth:
+
+1. Enable VRFs in phpIPAM (Administration | phpIPAM settings), if they
+   aren't already.
+2. For each set of subnets that reuse the same address space (e.g. each
+   customer's section), create a VRF in phpIPAM, with its route
+   distinguisher if it has one, and set it as the VRF of each of those
+   subnets. Their IP addresses are migrated into the same VRF (IP
+   addresses take the VRF of their subnet).
+3. For the same address in more than one subnet in the same VRF (e.g. in
+   a subnet and a subnet nested in it), remove the duplicate address.
+4. Run ipam-migrator with `--dry-run` again, until it finds nothing to
+   merge.
+
 ### Upgrading from the ENDPOINT,TYPE,AUTH-METHOD,... arguments
 
 Earlier versions took each endpoint as one argument, `ENDPOINT,TYPE,AUTH-METHOD,KEY|TOKEN|USER,PASSWORD`, and used `-iasv`, `-naisv`, `-oasv` and `-noasv` for SSL verification. These were replaced by the options above; the authentication method is no longer needed, as it follows from the backend type. Running ipam-migrator with the old arguments fails, with an error that shows the equivalent options. Reading the input without an output now needs `--dry-run`.

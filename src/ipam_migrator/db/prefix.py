@@ -34,15 +34,17 @@ class Prefix(Object):
     '''
 
 
-    # pylint: disable=too-many-arguments
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
     def __init__(self,
                  prefix_id,
                  prefix,
                  is_pool=False,
                  description=None,
-                 vlan_id=None, vrf_id=None):
+                 vlan_id=None, vrf_id=None,
+                 section_id=None):
         '''
-        VLAN object constructor.
+        Prefix object constructor. section_id is the ID of the section the
+        prefix is in, for input backends that have sections (phpIPAM).
         '''
 
         super().__init__(prefix_id, None, description)
@@ -54,6 +56,7 @@ class Prefix(Object):
 
         self.vlan_id = int(vlan_id) if vlan_id is not None else None
         self.vrf_id = int(vrf_id) if vrf_id is not None else None
+        self.section_id = int(section_id) if section_id is not None else None
 
 
     def __str__(self):
@@ -82,4 +85,5 @@ class Prefix(Object):
 
             "vlan_id": self.vlan_id,
             "vrf_id": self.vrf_id,
+            "section_id": self.section_id,
         }

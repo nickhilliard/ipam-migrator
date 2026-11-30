@@ -158,3 +158,23 @@ class UnsupportedVersionError(IpamMigratorError):
     '''
     Exception for a version of an API backend that isn't supported.
     '''
+
+
+class MergeConflictError(IpamMigratorError):
+    '''
+    Exception for input objects that would be merged into one output
+    object, e.g. the same prefix in the same VRF in different phpIPAM
+    sections.
+    '''
+
+    def __init__(self, conflicts):
+        '''
+        MergeConflictError initialisation method.
+        '''
+
+        self.conflicts = conflicts
+        super().__init__(
+            "{} set(s) of input objects would each be merged into one object, see the errors "
+            "above, and \"Overlapping address space\" in the README: nothing was "
+            "written".format(conflicts),
+        )

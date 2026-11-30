@@ -34,7 +34,10 @@ class IPAddress(Object):
     '''
 
 
-    # pylint: disable=too-many-arguments
+    # pylint: disable=too-many-instance-attributes
+
+
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
     def __init__(self,
                  address_id,
                  address,
@@ -43,9 +46,11 @@ class IPAddress(Object):
                  hostname=None,
                  note=None,
                  vrf_id=None,
-                 prefix_length=None):
+                 prefix_length=None,
+                 prefix_id=None):
         '''
-        IPAddress object constructor.
+        IPAddress object constructor. prefix_id is the ID of the input
+        prefix the address was read from, if any.
 
         address is an address ("192.0.2.1"), or an address with a prefix
         length ("192.0.2.1/24"). The prefix length can also be given as
@@ -78,6 +83,7 @@ class IPAddress(Object):
 
         # Grouping fields, in ascending order of scale.
         self.vrf_id = int(vrf_id) if vrf_id is not None else None
+        self.prefix_id = int(prefix_id) if prefix_id is not None else None
 
 
     def with_prefix_length(self):
@@ -120,4 +126,5 @@ class IPAddress(Object):
             "note": self.note,
 
             "vrf_id": self.vrf_id,
+            "prefix_id": self.prefix_id,
         }

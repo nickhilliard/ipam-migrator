@@ -57,6 +57,75 @@ class Database(object):
         self.vrfs = copy.deepcopy(vrfs) if vrfs is not None else dict()
 
 
+    def conflicts(self):
+        '''
+        Find objects that would be merged into one in the output: two or
+        more prefixes with the same prefix in the same VRF, or IP
+        addresses with the same address (whatever their prefix length)
+        in the same VRF. A VRF ID of None or 0 is the global table.
+
+        Returns a list of messages, one for each set of objects that
+        would be merged, naming them.
+        '''
+
+        prefixes = {}
+        for prefix in self.prefixes.values():
+            key = (prefix.prefix, prefix.vrf_id or None)
+            prefixes.setdefault(key, []).append(prefix)
+
+        ip_addresses = {}
+        for ip_address in self.ip_addresses.values():
+            key = (ip_address.address, ip_address.vrf_id or None)
+            ip_addresses.setdefault(key, []).append(ip_address)
+
+        messages = []
+
+        for (network, vrf_id), objs in prefixes.items():
+            if len(objs) > 1:
+                messages.append("prefix {} in {}: {} input prefixes: {}".format(
+                    network, self.vrf_text(vrf_id), len(objs),
+                    "; ".join(self.object_text(obj, "section", obj.section_id) for obj in objs),
+                ))
+
+        for (address, vrf_id), objs in ip_addresses.items():
+            if len(objs) > 1:
+                messages.append("IP address {} in {}: {} input addresses: {}".format(
+                    address, self.vrf_text(vrf_id), len(objs),
+                    "; ".join(self.object_text(obj, "prefix", obj.prefix_id) for obj in objs),
+                ))
+
+        return messages
+
+
+    def vrf_text(self, vrf_id):
+        '''
+        A description of the VRF with the given ID, for messages.
+        '''
+
+        if vrf_id is None:
+            return "the global table"
+        vrf = self.vrfs.get(vrf_id)
+        if vrf is None:
+            return "VRF ID {}".format(vrf_id)
+        text = "VRF '{}'".format(vrf.name) if vrf.name else "VRF ID {}".format(vrf_id)
+        return "{} (RD {})".format(text, vrf.rd) if vrf.rd else text
+
+
+    @staticmethod
+    def object_text(obj, parent_type, parent_id):
+        '''
+        A description of an input object, for messages: its ID, where it
+        is (its section or prefix), and its description.
+        '''
+
+        text = "ID {}".format(obj.id_get())
+        if parent_id is not None:
+            text += " ({} {})".format(parent_type, parent_id)
+        if obj.description:
+            text += " '{}'".format(obj.description)
+        return text
+
+
     def __str__(self):
         '''
         Human-readable stringifier method for databases,

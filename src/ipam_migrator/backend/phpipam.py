@@ -525,6 +525,7 @@ class PhpIPAM(BaseBackend):
                         data,
                         prefix_length=prefix.prefix.prefixlen,
                         vrf_id=prefix.vrf_id if prefix.vrf_id else None,
+                        prefix_id=prefix_id,
                     )
                     self.logger.debug("found {}".format(ip_addresses[i]))
 
@@ -748,8 +749,8 @@ class PhpIPAM(BaseBackend):
             description=data["description"],
             vlan_id=data["vlanId"],
             vrf_id=data["vrfId"],
-            # Unused:
-            # sectionId - Section identifier (mandatory on add method).
+            section_id=data.get("sectionId"),
+            # Unused:.
             # linked_subnet - Linked IPv6 subnet
             # masterSubnetId - Master subnet id for nested subnet (default: 0)
             # nameserverId - Id of nameserver to attach to subnet (default: 0)
@@ -775,13 +776,13 @@ class PhpIPAM(BaseBackend):
 
 
     @staticmethod
-    def ip_address_get(data, prefix_length=None, vrf_id=None):
+    def ip_address_get(data, prefix_length=None, vrf_id=None, prefix_id=None):
         '''
         Get an IPAddress object from the given data dictionary.
 
         phpIPAM doesn't store a prefix length or VRF with an address:
         pass the prefix length and VRF ID of the address's subnet as
-        prefix_length and vrf_id.
+        prefix_length and vrf_id, and the subnet's ID as prefix_id.
         '''
 
         return IPAddress(
@@ -792,6 +793,7 @@ class PhpIPAM(BaseBackend):
             note=data["note"],
             prefix_length=prefix_length,
             vrf_id=vrf_id,
+            prefix_id=prefix_id,
             # Unused:
             # subnetId - Id of subnet address belongs to
             # is_gateway - Defines if address is presented as gateway

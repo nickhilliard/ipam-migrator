@@ -254,6 +254,68 @@ def test_migration_with_invalid_hostname(migrate, fake_phpipam, fake_netbox):
                      "10.0.0.6/24": ("web1.example.com", "")}
 
 
+@pytest.fixture
+def overlapping_sections(fake_phpipam):
+    '''
+    Two customer sections using the same subnet, outside a VRF.
+    '''
+
+    fake_phpipam.add_vrf(1, "65000:1", name="customer-b")
+    fake_phpipam.add_vlan(1, 100)
+    fake_phpipam.add_section(1, name="Customer A")
+    fake_phpipam.add_section(2, name="Customer B")
+    fake_phpipam.add_subnet(10, 1, "10.0.0.0", 24, description="Customer A LAN")
+    fake_phpipam.add_subnet(20, 2, "10.0.0.0", 24, description="Customer B LAN")
+    fake_phpipam.add_address(100, 10, "10.0.0.5")
+    fake_phpipam.add_address(200, 20, "10.0.0.5")
+    return fake_phpipam
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_overlapping_sections_are_not_merged(monkeypatch, endpoint_args, overlapping_sections,
+                                             fake_netbox, http, caplog, dry_run):
+    '''
+    Nothing is written, and the objects that would be merged are listed.
+    '''
+
+    # pylint: disable=too-many-arguments,too-many-positional-arguments,unused-argument
+    monkeypatch.setattr(sys, "argv", [
+        "ipam-migrator", *endpoint_args["input"], *endpoint_args["output"],
+        *(["--dry-run"] if dry_run else []),
+    ])
+
+    with caplog.at_level(logging.INFO):
+        assert ipam_migrator.main() == 1
+
+    errors = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+    assert errors == [
+        "would be merged: prefix 10.0.0.0/24 in the global table: 2 input prefixes: "
+        "ID 10 (section 1) 'Customer A LAN'; ID 20 (section 2) 'Customer B LAN'",
+        "would be merged: IP address 10.0.0.5 in the global table: 2 input addresses: "
+        "ID 100 (prefix 10); ID 200 (prefix 20)",
+        "2 set(s) of input objects would each be merged into one object, see the errors above, "
+        "and \"Overlapping address space\" in the README: nothing was written",
+    ]
+    assert not [call for call in http.calls if call[1].startswith("https://netbox.test/")]
+    assert ("Input database:" in caplog.text) == dry_run
+
+
+def test_overlapping_sections_in_vrfs(migrate, overlapping_sections, fake_netbox):
+    '''
+    The fix from the README: put one section's subnet in a VRF in phpIPAM.
+    '''
+
+    overlapping_sections.routes["sections/2/subnets"][0]["vrfId"] = "1"
+
+    migrate()
+
+    vrf, = fake_netbox.all("vrfs")
+    assert sorted(related_id(p, "vrf") or 0 for p in fake_netbox.all("prefixes")) == \
+        [0, vrf["id"]]
+    assert sorted(related_id(ip, "vrf") or 0 for ip in fake_netbox.all("ip-addresses")) == \
+        [0, vrf["id"]]
+
+
 def test_migration_without_subnets(migrate, fake_phpipam, fake_netbox):
     '''
     Sections without subnets ("No subnets found") are not an error.
