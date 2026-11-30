@@ -357,19 +357,89 @@ def test_written_fields(netbox, fake_netbox):
     assert (vrf["name"], vrf["description"]) == ("red", "")
     ip_address = fake_netbox.all("ip-addresses")[0]
     assert (ip_address["description"], ip_address["dns_name"], ip_address["comments"],
-            ip_address["status"]) == ("web", "web1", "rack 4", "active")
+            ip_address["status"]["value"]) == ("web", "web1", "rack 4", "active")
 
 
-def test_rerun_updates_instead_of_duplicating(netbox, fake_netbox, http):
+def test_rerun_writes_nothing(netbox, fake_netbox, http, caplog):
+    '''
+    NetBox runs event rules (e.g. webhooks) on every save, even one that
+    changes nothing, so objects that are already up to date aren't written.
+    '''
+
     netbox.database_write(sample_database())
     counts = {kind: len(objs) for kind, objs in fake_netbox.objects.items()}
     posts = len(http.methods("POST"))
 
-    netbox.database_write(sample_database())
+    with caplog.at_level(logging.INFO):
+        netbox.database_write(sample_database())
 
     assert {kind: len(objs) for kind, objs in fake_netbox.objects.items()} == counts
     assert len(http.methods("POST")) == posts
-    assert len(http.methods("PUT")) == posts
+    assert not http.methods("PUT")
+    assert "Wrote 0 prefixes, 3 unchanged." in caplog.text
+
+
+def test_rerun_updates_only_changed_objects(netbox, fake_netbox, http):
+    netbox.database_write(sample_database())
+    database = sample_database()
+    database.prefixes[2].description = "changed"
+    database.ip_addresses[1].hostname = "web2"
+
+    netbox.database_write(database)
+
+    assert sorted(json.loads(kwargs["data"]).get("description") or
+                  json.loads(kwargs["data"])["dns_name"]
+                  for _, _, kwargs in http.methods("PUT")) == ["changed", "web2"]
+
+
+def test_rerun_restores_objects_changed_in_netbox(netbox, fake_netbox, http):
+    netbox.database_write(sample_database())
+    vlan, = fake_netbox.all("vlans")
+    vlan["status"] = {"value": "reserved", "label": "Reserved"}
+
+    netbox.database_write(sample_database())
+
+    put, = http.methods("PUT")
+    assert put[1].endswith("/ipam/vlans/{}/".format(vlan["id"]))
+    assert fake_netbox.all("vlans")[0]["status"]["value"] == "active"
+
+
+@pytest.mark.parametrize("key, current, value, unchanged", [
+    ("name", "red", "red", True),
+    ("name", "red", "blue", False),
+    ("description", "", "", True),
+    ("rd", None, None, True),
+    ("rd", None, "65000:1", False),
+    ("rd", "65000:1", None, False),
+    ("vrf", {"id": 3, "name": "red"}, 3, True),
+    ("vrf", {"id": 3, "name": "red"}, 4, False),
+    ("vrf", None, None, True),
+    ("vrf", None, 3, False),
+    ("vrf", {"id": 3}, None, False),
+    ("status", {"value": "active", "label": "Active"}, "active", True),
+    ("status", {"value": "reserved", "label": "Reserved"}, "active", False),
+    ("is_pool", False, False, True),
+    ("is_pool", False, True, False),
+    ("vid", 100, 100, True),
+    ("address", "10.0.0.5/24", "10.0.0.5/24", True),
+    ("address", "10.0.0.5/32", "10.0.0.5/24", False),
+    ("address", "2001:db8:0::5/64", "2001:db8::5/64", True),
+    ("prefix", "2001:db8:0::/64", "2001:db8::/64", True),
+    ("prefix", "10.0.0.0/24", "10.0.0.0/25", False),
+    ("prefix", "not a prefix", "10.0.0.0/24", False),
+    ("custom_fields", {"a": 1, "b": None}, {}, True),
+    ("custom_fields", {"a": 1, "b": None}, {"a": 1}, True),
+    ("custom_fields", {"a": 1}, {"a": 2}, False),
+    ("custom_fields", {}, {"a": 1}, False),
+    ("custom_fields", None, {}, True),
+])
+def test_field_unchanged(key, current, value, unchanged):
+    assert NetBox.field_unchanged(key, current, value) is unchanged
+
+
+def test_obj_unchanged_needs_every_written_field():
+    assert NetBox.obj_unchanged({"id": 1, "name": "a", "extra": 2}, {"name": "a"})
+    assert not NetBox.obj_unchanged({"id": 1}, {"name": "a"})
 
 
 def test_existing_object_is_updated(netbox, fake_netbox):

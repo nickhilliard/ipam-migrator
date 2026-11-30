@@ -330,12 +330,16 @@ NETBOX_DNS_NAME_RE = re.compile(r"^([0-9A-Za-z_-]+|\*)(\.[0-9A-Za-z_-]+)*\.?$")
 NETBOX_PAGE_SIZE = 50
 
 
+ACTIVE = {"value": "active", "label": "Active"}
+
+
 class FakeNetBox:
     '''
     In-memory NetBox REST API for the ipam endpoints the migrator uses.
 
     Objects are stored as NetBox returns them: related objects (vrf,
-    vlan, group) nested as {"id": ...}, IP addresses with a mask. List
+    vlan, group) nested as {"id": ...}, choices (status) as
+    {"value": ..., "label": ...}, IP addresses with a mask. List
     endpoints are paginated like NetBox (limit/offset, default 50).
     '''
 
@@ -419,11 +423,11 @@ class FakeNetBox:
             obj.update({
                 "vrfs": {"name": "", "rd": None, "enforce_unique": True},
                 "vlan-groups": {"name": "", "slug": ""},
-                "vlans": {"name": "", "vid": None, "group": None, "status": "active"},
+                "vlans": {"name": "", "vid": None, "group": None, "status": ACTIVE},
                 "prefixes": {"prefix": None, "vrf": None, "vlan": None,
-                             "is_pool": False, "status": "active"},
+                             "is_pool": False, "status": ACTIVE},
                 "ip-addresses": {"address": None, "vrf": None, "dns_name": "",
-                                 "comments": "", "status": "active"},
+                                 "comments": "", "status": ACTIVE},
             }[kind])
         else:
             obj = dict(self.objects[kind][obj_id])
@@ -431,6 +435,8 @@ class FakeNetBox:
         for key, value in data.items():
             if key in ("vrf", "vlan", "group"):
                 value = {"id": value} if isinstance(value, int) else value
+            elif key == "status" and isinstance(value, str):
+                value = {"value": value, "label": value.title()}
             obj[key] = value
 
         if kind == "ip-addresses" and "/" not in obj["address"]:

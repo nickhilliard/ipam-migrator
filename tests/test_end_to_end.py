@@ -28,6 +28,7 @@ server to the fake NetBox server in conftest.
 # pylint: disable=missing-function-docstring,redefined-outer-name
 
 
+import json
 import logging
 import sys
 
@@ -126,6 +127,10 @@ def test_migration(migrate, phpipam_data, fake_netbox):
 
 
 def test_migration_rerun_creates_no_duplicates(migrate, phpipam_data, fake_netbox, http):
+    '''
+    A re-run with the same input writes nothing: NetBox already has it all.
+    '''
+
     # pylint: disable=unused-argument
     migrate()
     first = {kind: [dict(obj) for obj in fake_netbox.all(kind)] for kind in fake_netbox.objects}
@@ -135,9 +140,23 @@ def test_migration_rerun_creates_no_duplicates(migrate, phpipam_data, fake_netbo
     migrate()
 
     assert {kind: fake_netbox.all(kind) for kind in fake_netbox.objects} == first
+    assert netbox_writes(http) == writes
+
+
+def test_migration_rerun_updates_changed_objects(migrate, phpipam_data, fake_netbox, http):
+    '''
+    A re-run writes only the objects that changed in phpIPAM.
+    '''
+
+    migrate()
+    writes = netbox_writes(http)
+    phpipam_data.routes["subnets/10/addresses"][0]["description"] = "new description"
+
+    migrate()
+
     rerun_writes = netbox_writes(http)[len(writes):]
-    assert {method for method, _, _ in rerun_writes} == {"PUT"}
-    assert len(rerun_writes) == len(writes)
+    assert [(method, json.loads(kwargs["data"])["description"])
+            for method, _, kwargs in rerun_writes] == [("PUT", "new description")]
 
 
 def test_ip_addresses_are_in_the_vrf_of_their_subnet(migrate, fake_phpipam, fake_netbox):
