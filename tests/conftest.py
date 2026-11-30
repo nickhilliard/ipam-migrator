@@ -370,6 +370,9 @@ class FakeNetBox:
         NetBox's validation of written data: a dict of errors, or None.
         '''
 
+        data = {key: value.strip() if isinstance(value, str) else value
+                for key, value in data.items()}
+
         for field, max_length in (("description", 200), ("name", 64 if kind == "vlans" else 100)):
             if len(data.get(field) or "") > max_length:
                 return {field: ["Ensure this field has no more than {} characters.".format(
@@ -453,6 +456,12 @@ class FakeNetBox:
             obj = dict(self.objects[kind][obj_id])
 
         for key, value in data.items():
+            # NetBox's API strips whitespace from both ends of text, and
+            # NetBox lowercases DNS names when it saves an IP address.
+            if isinstance(value, str):
+                value = value.strip()
+            if key == "dns_name" and value:
+                value = value.lower()
             if key in ("vrf", "vlan", "group"):
                 value = {"id": value} if isinstance(value, int) else value
             elif key == "status" and isinstance(value, str):

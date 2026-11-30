@@ -493,6 +493,8 @@ class NetBox(BaseBackend):
         existing object was left as it was.
         '''
 
+        obj_data = self.data_normalise(obj_data)
+
         # Check if an equivalent object already exists on NetBox.
         # If there is one, we will overwrite its data and reuse its ID
         # with a PUT request, otherwise upload a new object using a POST request.
@@ -533,6 +535,25 @@ class NetBox(BaseBackend):
             self.logger.debug("wrote {}".format(new_obj))
 
         return (new_obj, True)
+
+
+    @staticmethod
+    def data_normalise(obj_data):
+        '''
+        Change data to be written to NetBox the way NetBox changes it
+        when it saves it, so that it can be compared with what NetBox
+        returns: its API strips whitespace from both ends of text, and it
+        lowercases IP address DNS names.
+        '''
+
+        data = {}
+        for key, value in obj_data.items():
+            if isinstance(value, str):
+                value = value.strip()
+                if key == "dns_name":
+                    value = value.lower()
+            data[key] = value
+        return data
 
 
     @staticmethod
@@ -772,7 +793,7 @@ class NetBox(BaseBackend):
             "writing it to the comments instead".format(ip_address, hostname),
         )
         hostname_comment = "Hostname: {}".format(hostname)
-        return ('', "{}\n\n{}".format(comments, hostname_comment) if comments else hostname_comment)
+        return ('', self.comments_join(comments, hostname_comment))
 
 
     def text_fit(self, obj, field, text, max_length, to_comments=True):
@@ -786,6 +807,9 @@ class NetBox(BaseBackend):
         comments, or None.
         '''
 
+        # NetBox strips whitespace from both ends of text before checking
+        # its length.
+        text = text.strip() if text else text
         if not text or len(text) <= max_length:
             return (text, None)
 
@@ -822,11 +846,13 @@ class NetBox(BaseBackend):
     @staticmethod
     def comments_join(*comments):
         '''
-        Join the given comments (leaving out empty ones) into one comments
-        field, separated by blank lines.
+        Join the given comments (leaving out empty ones, and stripping
+        whitespace from their ends) into one comments field, separated by
+        blank lines.
         '''
 
-        return "\n\n".join(comment for comment in comments if comment)
+        return "\n\n".join(comment.strip() for comment in comments
+                             if comment and comment.strip())
 
 
     @staticmethod

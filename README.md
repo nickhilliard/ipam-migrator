@@ -245,7 +245,7 @@ ipam-migrator exits with status 0 on success, and 1 if reading or writing failed
 
 If NetBox rejects an object (e.g. because some of its data isn't valid in NetBox), the error is logged, the object is skipped, and the rest of the data is still written; ipam-migrator then exits with status 1. Objects in a skipped VRF or VLAN group are skipped too, and prefixes in a skipped VLAN are written without it. Once the cause is fixed, running ipam-migrator again updates the objects it already wrote and adds the missing ones.
 
-ipam-migrator can be run again to bring NetBox up to date with phpIPAM: it adds new objects, and updates existing objects that differ from phpIPAM. Objects that are already up to date aren't written, so a re-run doesn't trigger NetBox event rules (e.g. webhooks) for them. The log shows how many objects of each type were written, and how many were unchanged.
+ipam-migrator can be run again to bring NetBox up to date with phpIPAM: it adds new objects, and updates existing objects that differ from phpIPAM. Objects that are already up to date aren't written, so a re-run doesn't trigger NetBox event rules (e.g. webhooks) for them. Text is written, and compared, the way NetBox stores it: without whitespace at either end, and with DNS names in lowercase. The log shows how many objects of each type were written, and how many were unchanged.
 
 phpIPAM's hostname field is free text, but NetBox only accepts a valid DNS name as the DNS name of an address. An address whose hostname isn't one (e.g. `John's laptop`) is written without a DNS name, with `Hostname: ...` added to its comments, and a warning is logged.
 

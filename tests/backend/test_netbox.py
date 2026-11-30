@@ -404,6 +404,45 @@ def test_rerun_restores_objects_changed_in_netbox(netbox, fake_netbox, http):
     assert fake_netbox.all("vlans")[0]["status"]["value"] == "active"
 
 
+def test_rerun_with_text_netbox_changes_writes_nothing(netbox, fake_netbox, http):
+    '''
+    NetBox strips whitespace from the ends of text, and lowercases DNS
+    names: data it changed that way isn't written again.
+    '''
+
+    database = Database(
+        "input",
+        vrfs={1: VRF(1, "65000:1", name=" red ", description="customer ")},
+        vlans={1: VLAN(1, 100, name="servers\t", description=" lan")},
+        prefixes={1: Prefix(1, "10.0.0.0/24", description="server lan\n")},
+        ip_addresses={
+            1: IPAddress(1, "10.0.0.5/24", hostname="Web1.Example.COM",
+                         description=" web ", note="rack 4\n"),
+            2: IPAddress(2, "10.0.0.6/24", hostname="John's Laptop", note=" rack 5 \n"),
+        },
+    )
+    netbox.database_write(database)
+    writes = len(http.calls)
+
+    netbox.database_write(database)
+
+    assert not [call for call in http.calls[writes:] if call[0] in ("POST", "PUT")]
+    ip_addresses = by_key(fake_netbox.all("ip-addresses"), "address")
+    assert (ip_addresses["10.0.0.5/24"]["dns_name"], ip_addresses["10.0.0.5/24"]["comments"]) \
+        == ("web1.example.com", "rack 4")
+    assert ip_addresses["10.0.0.6/24"]["comments"] == "rack 5\n\nHostname: John's Laptop"
+
+
+def test_data_normalise():
+    assert NetBox.data_normalise({
+        "name": " red\n", "dns_name": " Web1.Example.com ", "vid": 100, "vrf": None,
+        "custom_fields": {"a": " b "},
+    }) == {
+        "name": "red", "dns_name": "web1.example.com", "vid": 100, "vrf": None,
+        "custom_fields": {"a": " b "},
+    }
+
+
 @pytest.mark.parametrize("key, current, value, unchanged", [
     ("name", "red", "red", True),
     ("name", "red", "blue", False),
@@ -802,7 +841,8 @@ def test_valid_hostname(netbox, fake_netbox, caplog, hostname):
         }))
 
     ip_address, = fake_netbox.all("ip-addresses")
-    assert (ip_address["dns_name"], ip_address["comments"]) == (hostname, "rack 4")
+    # NetBox lowercases DNS names.
+    assert (ip_address["dns_name"], ip_address["comments"]) == (hostname.lower(), "rack 4")
     assert not caplog.records
 
 
@@ -920,6 +960,21 @@ def test_comments_are_kept_without_long_text(netbox, fake_netbox):
 
     assert [fake_netbox.all(kind)[0]["comments"] for kind in ("vrfs", "prefixes")] == \
         ["added in NetBox", "added in NetBox"]
+
+
+def test_text_with_whitespace_is_not_shortened(netbox, fake_netbox, caplog):
+    '''
+    NetBox strips whitespace from the ends of text before checking its length.
+    '''
+
+    with caplog.at_level(logging.WARNING):
+        netbox.database_write(Database("input", prefixes={
+            1: Prefix(1, "10.0.0.0/24", description="  " + "x" * 200 + " \n"),
+        }))
+
+    prefix, = fake_netbox.all("prefixes")
+    assert (prefix["description"], prefix["comments"]) == ("x" * 200, "")
+    assert not caplog.records
 
 
 @pytest.mark.parametrize("text, max_length, fitted", [
