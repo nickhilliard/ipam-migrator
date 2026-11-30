@@ -120,10 +120,18 @@ def main():
     logger.addHandler(logger_streamhandler)
 
     if log:
-        os.makedirs(os.path.dirname(log), exist_ok=True)
-        logger_filehandler = logging.FileHandler(log)
+        try:
+            # A log file in the current directory has no directory to create.
+            log_dir = os.path.dirname(log)
+            if log_dir:
+                os.makedirs(log_dir, exist_ok=True)
+            logger_filehandler = logging.FileHandler(log)
+            os.chmod(log, stat.S_IRUSR|stat.S_IWUSR|stat.S_IRGRP|stat.S_IROTH)
+        except OSError as err:
+            logger.error("unable to open log file '%s': %s", log, err)
+            logger.removeHandler(logger_streamhandler)
+            return 1
         logger_filehandler.setFormatter(logger_formatter)
-        os.chmod(log, stat.S_IRUSR|stat.S_IWUSR|stat.S_IRGRP|stat.S_IROTH)
         logger.addHandler(logger_filehandler)
 
     logger.debug("started logger")

@@ -283,8 +283,6 @@ def test_failure_exits_non_zero(monkeypatch, caplog):
     assert status == 1
 
 
-@pytest.mark.xfail(reason="review #9: --log with a file name and no directory crashes",
-                   raises=FileNotFoundError, strict=True)
 def test_log_file_in_current_directory(monkeypatch, backends, tmp_path):
     # pylint: disable=unused-argument
     monkeypatch.chdir(tmp_path)
@@ -325,3 +323,52 @@ def test_python_m_exit_status(argv, status):
                             capture_output=True, text=True, timeout=60, check=False)
 
     assert result.returncode == status, result.stderr
+
+
+@pytest.mark.parametrize("log", ["./run.log", "logs/run.log", "logs/deeper/run.log"])
+def test_relative_log_file(monkeypatch, backends, tmp_path, log):
+    # pylint: disable=unused-argument
+    monkeypatch.chdir(tmp_path)
+
+    assert run_main(monkeypatch, "-l", log, INPUT) == 0
+
+    assert "Input database:" in (tmp_path / log).read_text()
+
+
+def test_log_file_permissions(monkeypatch, backends, tmp_path):
+    # pylint: disable=unused-argument
+    log = tmp_path / "run.log"
+
+    run_main(monkeypatch, "-l", str(log), INPUT)
+
+    assert log.stat().st_mode & 0o777 == 0o644
+
+
+def test_unusable_log_file_is_an_error(monkeypatch, backends, tmp_path, caplog):
+    '''
+    The log file's directory can't be created, as a file is in the way.
+    '''
+
+    (tmp_path / "not-a-dir").write_text("")
+    log = tmp_path / "not-a-dir" / "run.log"
+
+    with caplog.at_level(logging.ERROR):
+        status = run_main(monkeypatch, "-l", str(log), INPUT)
+
+    assert status == 1
+    assert "unable to open log file" in caplog.text
+    assert not backends
+
+
+def test_unusable_log_file_has_no_traceback(tmp_path):
+    (tmp_path / "not-a-dir").write_text("")
+
+    result = subprocess.run(
+        [sys.executable, "-m", "ipam_migrator", "-l", str(tmp_path / "not-a-dir" / "run.log"),
+         "https://x,infoblox,key,k"],
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+
+    assert result.returncode == 1
+    assert "unable to open log file" in result.stderr
+    assert "Traceback" not in result.stderr
