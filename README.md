@@ -9,13 +9,13 @@ Reading from NetBox isn't supported, and writing to phpIPAM isn't implemented: `
 Prerequisites
 -------------
 
-* **Python**, version **3.9** or later (tested on 3.12), including the `venv`
-  module (on Debian/Ubuntu: `apt install python3-venv`)
+* **Python**, version **3.9** or later (tested on 3.9 to 3.14), including
+  the `venv` module (on Debian/Ubuntu: `apt install python3-venv`)
 * **phpIPAM**, version **1.3** or later, to read from
 
 ipam-migrator is a standard Python package (configured entirely in
-`pyproject.toml`), so its runtime dependency (**requests**) and build
-dependency (**setuptools**) are fetched automatically by pip.
+`pyproject.toml`), so its runtime dependency (**requests** 2.32.4 or later)
+and build dependency (**setuptools**) are fetched automatically by pip.
 
 
 Installation
