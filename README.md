@@ -52,6 +52,10 @@ Install in editable mode with the development tools:
     python3 -m venv .venv
     .venv/bin/pip install -e '.[dev]'
 
+Run the tests (settings are in `pyproject.toml`; tests live in `tests/`):
+
+    .venv/bin/pytest
+
 Lint (settings are in `pyproject.toml`):
 
     .venv/bin/pylint src/ipam_migrator

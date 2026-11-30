@@ -37,6 +37,7 @@ classifiers = [
 dev = [
   "build",
   "pylint",
+  "pytest",
 ]
 
 [project.urls]
@@ -50,6 +51,14 @@ ipam-migrator = "ipam_migrator.ipam_migrator:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.pytest.ini_options]
+minversion = "7.0"
+testpaths = ["tests"]
+# importlib mode tests the installed package (pip install -e '.[dev]')
+# and doesn't need tests/__init__.py files.
+addopts = ["-ra", "--strict-markers", "--strict-config", "--import-mode=importlib"]
+xfail_strict = true
 
 [tool.pylint.main]
 disable = ["duplicate-code"]
