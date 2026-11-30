@@ -32,6 +32,7 @@ obj_write, so that they don't depend on how existing objects are matched.
 
 import json
 import logging
+import re
 
 import pytest
 
@@ -46,6 +47,8 @@ from ipam_migrator.exception import APIGetError
 from ipam_migrator.exception import APIReadError
 from ipam_migrator.exception import APIWriteError
 from ipam_migrator.exception import AuthMethodUnsupportedError
+from ipam_migrator.exception import CustomFieldError
+from ipam_migrator.exception import PruneIncompleteError
 from ipam_migrator.exception import WriteIncompleteError
 
 
@@ -296,8 +299,8 @@ def test_api_write_empty_response(netbox, http):
 
 
 def test_api_write_rejects_other_methods(netbox, http):
-    with pytest.raises(APIWriteError, match="'PATCH' unsupported"):
-        netbox.api_write("PATCH", "ipam", "prefixes", data={})
+    with pytest.raises(APIWriteError, match="'DELETE' unsupported"):
+        netbox.api_write("DELETE", "ipam", "prefixes", data={})
     assert not http.calls
 
 
@@ -330,19 +333,16 @@ def test_creates_objects(netbox, fake_netbox, http):
     assert not http.methods("PUT")
 
 
-def test_vrf_write_data(netbox, http):
+def test_vrf_write_data(netbox, fake_netbox, http):
     '''
     NetBox VRFs have no status, so none is sent.
     '''
 
-    http.respond_with(200, {"results": []})
-    http.respond_with(201, {"id": 1, "rd": "65000:1", "name": "red", "description": "",
-                            "enforce_unique": True})
-
+    # pylint: disable=unused-argument
     netbox.database_write(Database("input", vrfs={1: VRF(1, "65000:1", name="red")}))
 
     assert json.loads(http.methods("POST")[0][2]["data"]) == \
-        {"name": "red", "description": "", "rd": "65000:1"}
+        {"name": "red", "description": "", "rd": "65000:1", "custom_fields": {"phpipam_id": 1}}
 
 
 def test_written_fields(netbox, fake_netbox):
@@ -486,7 +486,8 @@ def test_existing_object_is_updated(netbox, fake_netbox):
 
     netbox.database_write(Database("input", vlans={1: VLAN(1, 100, name="new name")}))
 
-    assert fake_netbox.all("vlans") == [dict(existing, name="new name")]
+    assert fake_netbox.all("vlans") == \
+        [dict(existing, name="new name", custom_fields={"phpipam_id": 1})]
 
 
 def test_same_prefix_in_different_vrfs(netbox, fake_netbox):
@@ -574,13 +575,9 @@ def test_multiple_existing_matches_are_a_warning(netbox, fake_netbox, caplog):
     ("10.0.0.1", 31, "10.0.0.1/31"),
     ("10.0.0.5", 32, "10.0.0.5/32"),
 ])
-def test_ip_address_is_written_with_prefix_length(netbox, http, address, prefix_length,
-                                                  written):
-    # pylint: disable=too-many-arguments,too-many-positional-arguments
-    http.respond_with(200, {"results": []})
-    http.respond_with(201, {"id": 1, "address": written, "description": "",
-                            "custom_fields": {}, "vrf": None})
-
+def test_ip_address_is_written_with_prefix_length(netbox, fake_netbox, http, address,
+                                                  prefix_length, written):
+    # pylint: disable=too-many-arguments,too-many-positional-arguments,unused-argument
     netbox.database_write(Database("input", ip_addresses={
         1: IPAddress(1, address, prefix_length=prefix_length),
     }))
@@ -1026,6 +1023,246 @@ def test_database_check():
 
 
 #
+# phpIPAM IDs: the phpipam_id custom field
+#
+
+
+def test_custom_field_is_created(netbox, fake_netbox, caplog):
+    del fake_netbox.custom_fields["phpipam_id"]
+
+    with caplog.at_level(logging.INFO):
+        netbox.database_write(Database("input", vrfs={1: VRF(1, "65000:1")}))
+
+    custom_field = fake_netbox.custom_fields["phpipam_id"]
+    assert custom_field["type"]["value"] == "integer"
+    assert custom_field["object_types"] == ["ipam.vrf", "ipam.vlangroup", "ipam.vlan",
+                                            "ipam.prefix", "ipam.ipaddress"]
+    assert (custom_field["filter_logic"], custom_field["ui_editable"]) == ("exact", "no")
+    assert "Created NetBox custom field 'phpipam_id'." in caplog.text
+    assert fake_netbox.all("vrfs")[0]["custom_fields"] == {"phpipam_id": 1}
+
+
+def test_custom_field_object_types_are_added(netbox, fake_netbox, http):
+    fake_netbox.custom_fields["phpipam_id"]["object_types"] = ["ipam.prefix", "dcim.site"]
+
+    netbox.database_write(Database("input", vrfs={1: VRF(1, "65000:1")}))
+
+    assert fake_netbox.custom_fields["phpipam_id"]["object_types"] == [
+        "ipam.prefix", "dcim.site", "ipam.vrf", "ipam.vlangroup", "ipam.vlan", "ipam.ipaddress",
+    ]
+    assert len(http.methods("PATCH")) == 1
+
+
+def test_custom_field_is_left_alone_when_it_fits(netbox, fake_netbox, http):
+    # pylint: disable=unused-argument
+    netbox.database_write(Database("input", vrfs={1: VRF(1, "65000:1")}))
+
+    assert not [call for call in http.calls if "custom-fields" in call[1] and call[0] != "GET"]
+
+
+def test_custom_field_with_another_type(netbox, fake_netbox):
+    fake_netbox.custom_fields["phpipam_id"]["type"] = {"value": "text", "label": "Text"}
+
+    with pytest.raises(CustomFieldError, match="has type 'text', but ipam-migrator needs "
+                                               "type 'integer'"):
+        netbox.database_write(Database("input", vrfs={1: VRF(1, "65000:1")}))
+    assert not fake_netbox.all("vrfs")
+
+
+@pytest.mark.parametrize("missing, permissions, message", [
+    (False, {"add", "change"}, "unable to read NetBox's custom fields .ERROR 403"),
+    (True, {"view"}, "unable to create or change NetBox custom field 'phpipam_id' .ERROR 403"),
+])
+def test_custom_field_without_permissions(netbox, fake_netbox, missing, permissions, message):
+    if missing:
+        del fake_netbox.custom_fields["phpipam_id"]
+    fake_netbox.cf_permissions = permissions
+
+    with pytest.raises(CustomFieldError) as exc:
+        netbox.database_write(Database("input", vrfs={1: VRF(1, "65000:1")}))
+
+    assert re.search(message, str(exc.value))
+    assert "needs the NetBox custom fields phpipam_id (integer, for ipam.vrf" in str(exc.value)
+    assert "NetBox Configuration" in str(exc.value)
+    assert not fake_netbox.all("vrfs")
+
+
+def test_objects_get_their_input_ids(netbox, fake_netbox):
+    netbox.database_write(sample_database())
+
+    for kind, input_ids in (("vrfs", [1]), ("vlans", [1]), ("prefixes", [1, 2, 3]),
+                            ("ip-addresses", [1, 2])):
+        assert sorted(obj["custom_fields"]["phpipam_id"] for obj in fake_netbox.all(kind)) == \
+            input_ids, kind
+
+
+def test_changed_rd_updates_the_vrf(netbox, fake_netbox):
+    netbox.database_write(sample_database())
+    database = sample_database()
+    database.vrfs[1].rd = "65000:99"
+
+    netbox.database_write(database)
+
+    vrf, = fake_netbox.all("vrfs")
+    assert vrf["rd"] == "65000:99"
+    assert len(fake_netbox.all("prefixes")) == 3
+
+
+def test_renamed_vlan_group_is_updated(netbox, fake_netbox):
+    database = Database("input", vlan_groups={2: VLANGroup(2, "AMS1")},
+                        vlans={1: VLAN(1, 100, group_id=2)})
+    netbox.database_write(database)
+    database.vlan_groups[2].name = "AMS-1"
+
+    netbox.database_write(database)
+
+    group, = fake_netbox.all("vlan-groups")
+    assert (group["name"], group["slug"]) == ("AMS-1", "ams-1")
+    vlan, = fake_netbox.all("vlans")
+    assert related_id(vlan, "group") == group["id"]
+
+
+def test_prefix_moved_into_a_vrf_is_updated(netbox, fake_netbox):
+    database = Database("input", vrfs={1: VRF(1, "65000:1")},
+                        prefixes={1: Prefix(1, "10.0.0.0/24")},
+                        ip_addresses={1: IPAddress(1, "10.0.0.5/24")})
+    netbox.database_write(database)
+    database.prefixes[1].vrf_id = 1
+    database.ip_addresses[1].vrf_id = 1
+
+    netbox.database_write(database)
+
+    vrf, = fake_netbox.all("vrfs")
+    prefix, = fake_netbox.all("prefixes")
+    ip_address, = fake_netbox.all("ip-addresses")
+    assert related_id(prefix, "vrf") == related_id(ip_address, "vrf") == vrf["id"]
+
+
+def test_objects_without_input_id_are_taken_over(netbox, fake_netbox, http):
+    '''
+    Objects written by an earlier version (or added in NetBox) get their
+    input ID, and aren't duplicated.
+    '''
+
+    netbox.database_write(sample_database())
+    for objs in fake_netbox.objects.values():
+        for obj in objs.values():
+            obj["custom_fields"]["phpipam_id"] = None
+    counts = {kind: len(objs) for kind, objs in fake_netbox.objects.items()}
+    posts = len(http.methods("POST"))
+
+    netbox.database_write(sample_database())
+
+    assert {kind: len(objs) for kind, objs in fake_netbox.objects.items()} == counts
+    assert len(http.methods("POST")) == posts
+    assert all(obj["custom_fields"]["phpipam_id"] is not None
+               for objs in fake_netbox.objects.values() for obj in objs.values())
+
+
+def test_object_of_another_input_object_is_left_to_it(netbox, fake_netbox):
+    '''
+    Two VRFs swap RDs: neither takes over the other's NetBox VRF.
+    '''
+
+    netbox.database_write(Database("input", vrfs={1: VRF(1, "65000:1", name="red"),
+                                                   2: VRF(2, "65000:2", name="blue")}))
+    red, blue = fake_netbox.by_input_id("vrfs", 1)[0], fake_netbox.by_input_id("vrfs", 2)[0]
+
+    netbox.database_write(Database("input", vrfs={1: VRF(1, "65000:2", name="red"),
+                                                   2: VRF(2, "65000:1", name="blue")}))
+
+    assert len(fake_netbox.all("vrfs")) == 2
+    assert fake_netbox.by_input_id("vrfs", 1)[0]["id"] == red["id"]
+    assert fake_netbox.by_input_id("vrfs", 1)[0]["rd"] == "65000:2"
+    assert fake_netbox.by_input_id("vrfs", 2)[0]["id"] == blue["id"]
+
+
+def test_object_of_a_removed_input_object_is_taken_over(netbox, fake_netbox):
+    netbox.database_write(Database("input", vrfs={1: VRF(1, "65000:1", name="old")}))
+    old, = fake_netbox.all("vrfs")
+
+    netbox.database_write(Database("input", vrfs={2: VRF(2, "65000:1", name="new")}))
+
+    vrf, = fake_netbox.all("vrfs")
+    assert (vrf["id"], vrf["name"], vrf["custom_fields"]["phpipam_id"]) == (old["id"], "new", 2)
+
+
+def removed_objects_database():
+    '''
+    sample_database() without VRF 1 (and its prefix), VLAN 1, and IP
+    address 2.
+    '''
+
+    database = sample_database()
+    del database.vrfs[1], database.prefixes[2], database.vlans[1], database.ip_addresses[2]
+    database.prefixes[1].vlan_id = None
+    return database
+
+
+def test_objects_no_longer_in_the_input_are_reported(netbox, fake_netbox, caplog):
+    netbox.database_write(sample_database())
+
+    with caplog.at_level(logging.WARNING):
+        netbox.database_write(removed_objects_database())
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert [w.split(" (NetBox ID")[0] for w in warnings[:-1]] == [
+        "NetBox IP address '2001:db8::5/128'", "NetBox prefix '10.1.0.0/24'",
+        "NetBox VLAN 'servers'", "NetBox VRF 'red'",
+    ]
+    assert warnings[0].endswith("input ID 2) is no longer in the input")
+    assert warnings[-1] == "4 NetBox object(s) are no longer in the input, see the warnings " \
+        "above: --prune deletes them"
+    assert len(fake_netbox.all("vrfs")) == 1 and len(fake_netbox.all("ip-addresses")) == 2
+
+
+def test_objects_no_longer_in_the_input_are_pruned(netbox, fake_netbox, caplog):
+    netbox.database_write(sample_database())
+    fake_netbox.seed("prefixes", prefix="192.0.2.0/24")  # not from phpIPAM: kept
+
+    with caplog.at_level(logging.INFO):
+        netbox.database_write(removed_objects_database(), prune=True)
+
+    assert not fake_netbox.all("vrfs") and not fake_netbox.all("vlans")
+    assert sorted(p["prefix"] for p in fake_netbox.all("prefixes")) == \
+        ["10.0.0.0/24", "192.0.2.0/24", "2001:db8::/64"]
+    assert [ip["address"] for ip in fake_netbox.all("ip-addresses")] == ["10.0.0.5/32"]
+    assert "Deleted 4 NetBox object(s) no longer in the input." in caplog.text
+
+
+def test_prune_failure(netbox, fake_netbox, caplog):
+    netbox.database_write(sample_database())
+    vrf, = fake_netbox.all("vrfs")
+    fake_netbox.protected.add(("vrfs", vrf["id"]))
+
+    with pytest.raises(PruneIncompleteError, match="1 object.s. no longer in the input couldn't "
+                                                   "be deleted"):
+        netbox.database_write(removed_objects_database(), prune=True)
+
+    assert "unable to delete NetBox VRF 'red'" in caplog.text
+    assert "dependent objects" in caplog.text
+    assert len(fake_netbox.all("vrfs")) == 1 and not fake_netbox.all("vlans")
+
+
+def test_skipped_and_rejected_objects_are_not_reported(netbox, fake_netbox, caplog):
+    '''
+    Objects still in the input aren't reported, even if they weren't
+    written this time.
+    '''
+
+    netbox.database_write(sample_database())
+    fake_netbox.rejections["prefixes"] = lambda data: {"prefix": ["no"]}
+    database = sample_database()
+    for prefix in database.prefixes.values():
+        prefix.description = "changed"
+
+    with caplog.at_level(logging.WARNING), pytest.raises(WriteIncompleteError):
+        netbox.database_write(database)
+
+    assert "no longer in the input" not in caplog.text
+
+
+#
 # Objects NetBox rejects
 #
 
@@ -1104,8 +1341,7 @@ def test_other_write_errors_stop_the_write(netbox, fake_netbox, http):
     to one object, so they stop the write.
     '''
 
-    http.respond_with(200, {"results": []})
-    http.respond_with(500, {"detail": "Server Error"})
+    fake_netbox.broken.add("vlans")
 
     with pytest.raises(APIWriteError, match="Server Error"):
         netbox.database_write(sample_database())

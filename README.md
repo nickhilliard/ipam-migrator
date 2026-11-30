@@ -132,8 +132,25 @@ NetBox Configuration
 --------------------
 
 Create an API token for ipam-migrator in NetBox (in the user menu, under
-API Tokens), for a user that can add and change IPAM objects (VRFs, VLAN
-groups, VLANs, prefixes and IP addresses), with "Write enabled" set.
+API Tokens), with "Write enabled" set, for a user with these permissions
+(in NetBox, an object permission for each line, under Admin |
+Permissions):
+
+* view, add and change: IPAM VRFs, VLAN groups, VLANs, prefixes and IP
+  addresses
+* view, add and change: Extras custom fields (or only view, if an
+  administrator creates the custom fields below)
+* delete: the same IPAM object types, only to use `--prune`
+
+ipam-migrator keeps the phpIPAM ID of each object it writes in the NetBox
+custom field `phpipam_id` (integer, on VRFs, VLAN groups, VLANs, prefixes
+and IP addresses), and creates it if it is missing; it is shown in a
+"phpIPAM" group, and can't be edited in the NetBox UI. It is how a re-run
+finds the objects it wrote (see [Running again](#running-again)). An
+administrator can create it instead: Customization | Custom Fields | Add,
+with name `phpipam_id`, type Integer, those object types, filter logic
+Exact, and UI editable No. If it is missing, and the token can't create it,
+ipam-migrator stops before writing anything, with an error that says so.
 
 NetBox 4.5 and later create v2 tokens, which look like
 `nbt_<key>.<token>`: use the whole value, including `nbt_` and the key, as
@@ -160,7 +177,8 @@ usage: ipam-migrator [-h] [--input-type {phpipam}] [--input-url URL]
                      [--output-secret SECRET]
                      [--output-verify-tls | --no-output-verify-tls]
                      [--output-ca-bundle FILE] [--output-timeout SECONDS]
-                     [--output-cert FILE] [--dry-run] [-l FILE] [-ll LEVEL]
+                     [--output-cert FILE] [--dry-run] [--prune] [-l FILE]
+                     [-ll LEVEL]
 
 Transfer IPAM information between two (possibly differing) systems. Reads the
 input database, and writes it to the output database.
@@ -169,6 +187,8 @@ options:
   -h, --help            show this help message and exit
   --dry-run             read and log the input database, and don't write
                         anything
+  --prune               delete output objects that an earlier migration wrote,
+                        and that are no longer in the input
   -l, --log FILE        log output to FILE
   -ll, --log-level LEVEL
                         use LEVEL as the logging level (default: INFO)
@@ -246,7 +266,13 @@ ipam-migrator exits with status 0 on success, and 1 if reading or writing failed
 
 If NetBox rejects an object (e.g. because some of its data isn't valid in NetBox), the error is logged, the object is skipped, and the rest of the data is still written; ipam-migrator then exits with status 1. Objects in a skipped VRF or VLAN group are skipped too, and prefixes in a skipped VLAN are written without it. Once the cause is fixed, running ipam-migrator again updates the objects it already wrote and adds the missing ones.
 
-ipam-migrator can be run again to bring NetBox up to date with phpIPAM: it adds new objects, and updates existing objects that differ from phpIPAM. Objects that are already up to date aren't written, so a re-run doesn't trigger NetBox event rules (e.g. webhooks) for them. Text is written, and compared, the way NetBox stores it: without whitespace at either end, and with DNS names in lowercase. The log shows how many objects of each type were written, and how many were unchanged.
+### Running again
+
+ipam-migrator can be run again to bring NetBox up to date with phpIPAM: it adds new objects, and updates existing objects that differ from phpIPAM. Each NetBox object is found by the phpIPAM ID in its `phpipam_id` custom field, so changes that alter what identifies an object in NetBox (a VRF's RD, an L2 domain's name, a subnet's VRF or size) update the same NetBox object, instead of adding another one. An object without a phpIPAM ID (written by an earlier version of ipam-migrator, or added in NetBox) is found by its RD, VID and group, prefix and VRF, or address and VRF, as before, and gets the ID.
+
+Objects that are already up to date aren't written, so a re-run doesn't trigger NetBox event rules (e.g. webhooks) for them. Text is written, and compared, the way NetBox stores it: without whitespace at either end, and with DNS names in lowercase. The log shows how many objects of each type were written, and how many were unchanged.
+
+NetBox objects with a phpIPAM ID that is no longer in phpIPAM (e.g. a deleted address) are logged as warnings ("... is no longer in the input"). With `--prune`, they are deleted instead: IP addresses first, then prefixes, VLANs, VLAN groups and VRFs. NetBox objects without a phpIPAM ID are never deleted; if NetBox won't delete an object (e.g. a VRF that still has other prefixes), the error is logged, and ipam-migrator exits with status 1. Use one NetBox for one phpIPAM: objects with phpIPAM IDs from another phpIPAM would be taken as deleted. Duplicates written by versions before phpIPAM IDs were kept have no ID, so they aren't found: delete them in NetBox.
 
 phpIPAM's hostname field is free text, but NetBox only accepts a valid DNS name as the DNS name of an address. An address whose hostname isn't one (e.g. `John's laptop`) is written without a DNS name, with `Hostname: ...` added to its comments, and a warning is logged.
 

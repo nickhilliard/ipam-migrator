@@ -91,11 +91,14 @@ class BaseBackend:
         return []
 
 
-    def database_write(self, database):
+    def database_write(self, database, prune=False):
         '''
-        Write a Database object to this backend. Backends that can be
-        used as output override this.
+        Write a Database object to this backend. With prune, also delete
+        objects an earlier write added that are no longer in the
+        database. Backends that can be used as output override this.
         '''
+
+        # pylint: disable=unused-argument
 
         raise NotImplementedError(
             "writing to {} isn't supported".format(type(self).__name__),

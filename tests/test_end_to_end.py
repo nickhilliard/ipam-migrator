@@ -178,6 +178,43 @@ def test_migration_with_string_values(migrate, phpipam_data, fake_netbox):
              for obj in fake_netbox.all(kind)], kind
 
 
+def test_rerun_after_changes_in_phpipam(migrate, monkeypatch, endpoint_args, phpipam_data,
+                                       fake_netbox, caplog):
+    '''
+    Changes in phpIPAM after a migration update the NetBox objects written
+    from the same phpIPAM objects, instead of adding new ones; objects
+    deleted in phpIPAM are reported, and deleted with --prune.
+    '''
+
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
+    migrate()
+    counts = {kind: len(objs) for kind, objs in fake_netbox.objects.items()}
+
+    routes = phpipam_data.routes
+    routes["vrfs"][0]["rd"] = "65000:9"                     # change a VRF's RD
+    routes["sections/1/subnets"][2]["vrfId"] = 1            # move a subnet into the VRF
+    routes["sections/1/subnets"][0]["mask"] = "23"          # resize a subnet
+    del routes["subnets/10/addresses"][1]                   # delete an address
+
+    migrate()
+
+    assert {kind: len(objs) for kind, objs in fake_netbox.objects.items()} == counts
+    vrf, = fake_netbox.all("vrfs")
+    assert vrf["rd"] == "65000:9"
+    prefixes = {p["custom_fields"]["phpipam_id"]: p for p in fake_netbox.all("prefixes")}
+    assert prefixes[10]["prefix"] == "10.0.0.0/23"
+    assert related_id(prefixes[12], "vrf") == vrf["id"]
+    assert "NetBox IP address '10.0.0.6/24' (NetBox ID" in caplog.text
+    assert "is no longer in the input" in caplog.text
+
+    monkeypatch.setattr(sys, "argv", [
+        "ipam-migrator", *endpoint_args["input"], *endpoint_args["output"], "--prune",
+    ])
+    assert ipam_migrator.main() == 0
+    assert sorted(ip["address"] for ip in fake_netbox.all("ip-addresses")) == \
+        ["10.0.0.5/23", "2001:db8::5/64"]
+
+
 def test_ip_addresses_are_in_the_vrf_of_their_subnet(migrate, fake_phpipam, fake_netbox):
     '''
     The same address in a global subnet and a VRF subnet becomes two

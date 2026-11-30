@@ -120,9 +120,10 @@ class RecordingBackend:
         # pylint: disable=missing-function-docstring
         return Database(self.endpoint.name)
 
-    def database_write(self, database):
+    def database_write(self, database, prune=False):
         # pylint: disable=missing-function-docstring
         self.written = database
+        self.prune = prune
 
     def close(self):
         # pylint: disable=missing-function-docstring
@@ -134,7 +135,7 @@ class FailingBackend(RecordingBackend):
     A backend whose writes fail.
     '''
 
-    def database_write(self, database):
+    def database_write(self, database, prune=False):
         # pylint: disable=missing-function-docstring
         raise RuntimeError("NetBox is on fire")
 
@@ -504,6 +505,13 @@ def test_migration(monkeypatch, backends):
     assert run_main(monkeypatch, *INPUT, *OUTPUT) == 0
 
     assert backends["output"].written.name == "input"
+    assert backends["output"].prune is False
+
+
+def test_prune(monkeypatch, backends):
+    assert run_main(monkeypatch, *INPUT, *OUTPUT, "--prune") == 0
+
+    assert backends["output"].prune is True
 
 
 #
@@ -598,7 +606,7 @@ def test_backend_create_netbox(logger):
 ])
 def test_expected_errors_are_logged_without_traceback(monkeypatch, caplog, error):
     class Failing(RecordingBackend):  # pylint: disable=missing-class-docstring
-        def database_write(self, database):
+        def database_write(self, database, prune=False):
             raise error
 
     monkeypatch.setattr(ipam_migrator, "backend_create", Failing)

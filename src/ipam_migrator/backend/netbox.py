@@ -48,6 +48,8 @@ from ipam_migrator.exception import APIGetError
 from ipam_migrator.exception import APIReadError
 from ipam_migrator.exception import APIWriteError
 from ipam_migrator.exception import AuthMethodUnsupportedError
+from ipam_migrator.exception import CustomFieldError
+from ipam_migrator.exception import PruneIncompleteError
 from ipam_migrator.exception import WriteIncompleteError
 
 
@@ -59,6 +61,45 @@ DNS_NAME_MAX_LENGTH = 255
 # Lengths of NetBox text fields that phpIPAM allows to be longer.
 DESCRIPTION_MAX_LENGTH = 200
 VLAN_NAME_MAX_LENGTH = 64
+
+# NetBox object types ipam-migrator writes, by API endpoint.
+OBJECT_TYPES = {
+    "vrfs": "ipam.vrf",
+    "vlan-groups": "ipam.vlangroup",
+    "vlans": "ipam.vlan",
+    "prefixes": "ipam.prefix",
+    "ip-addresses": "ipam.ipaddress",
+}
+OBJECT_TYPE_NAMES = {
+    "vrfs": "VRF",
+    "vlan-groups": "VLAN group",
+    "vlans": "VLAN",
+    "prefixes": "prefix",
+    "ip-addresses": "IP address",
+}
+
+# The custom field holding the ID of the input (phpIPAM) object each NetBox
+# object was written from, so that it is found again when the object's
+# key (e.g. a VRF's RD) changed in the input.
+ID_FIELD = "phpipam_id"
+
+# The NetBox custom fields ipam-migrator needs, as they are created.
+CUSTOM_FIELDS = {
+    ID_FIELD: {
+        "type": "integer",
+        "object_types": list(OBJECT_TYPES.values()),
+        "label": "phpIPAM ID",
+        "description": "ID of the phpIPAM object this object was migrated from "
+                       "(set by ipam-migrator)",
+        "group_name": "phpIPAM",
+        "filter_logic": "exact",
+        "ui_editable": "no",
+    },
+}
+
+# The order to delete objects that are no longer in the input in: objects
+# before the objects they refer to.
+PRUNE_ORDER = ("ip-addresses", "prefixes", "vlans", "vlan-groups", "vrfs")
 
 # The VLAN IDs (VIDs) NetBox accepts. phpIPAM accepts 0, and up to its
 # vlanMax setting (4096 by default).
@@ -171,6 +212,8 @@ class NetBox(BaseBackend):
 
         # Runtime fields.
         self.rejected = 0
+        # The input IDs of the objects being written, by NetBox kind.
+        self.input_ids = {}
         if not self.api_ssl_verify:
             # Try to uppress urllib3's InsecureRequestWarning.
             # disable_warnings is not available on all urllib3 versions.
@@ -302,10 +345,15 @@ class NetBox(BaseBackend):
         self.api_authenticate()
 
         req_type = args[0]
-        if req_type != "POST" and req_type != "PUT":
+        functions = {
+            "POST": self.session.post,
+            "PUT": self.session.put,
+            "PATCH": self.session.patch,
+        }
+        if req_type not in functions:
             raise APIWriteError(0, "request type '{}' unsupported by api_write".format(req_type))
 
-        function = self.session.put if req_type == "PUT" else self.session.post
+        function = functions[req_type]
         command = "/".join((str(a) for a in args[1:]))
         uri = "{}/{}/".format(self.api_endpoint, command)
 
@@ -384,14 +432,43 @@ class NetBox(BaseBackend):
         return self.api_write("POST", *args, data=data)
 
 
+    def api_delete(self, *args):
+        '''
+        Send a DELETE request to the API backend.
+        '''
+
+        self.api_authenticate()
+
+        uri = "{}/{}/".format(self.api_endpoint, "/".join(str(a) for a in args))
+        response = self.session.delete(
+            uri,
+            auth=HTTPTokenAuth(self.token),
+            verify=self.api_ssl_verify,
+            cert=self.api_ssl_cert,
+            timeout=self.timeout,
+        )
+
+        if response.status_code == 204: # No Content
+            return
+        raise APIWriteError(
+            response.status_code, self.error_text(response, response_json(response)),
+        )
+
+
     #
     ##
     #
 
 
-    def database_write(self, database):
+    def database_write(self, database, prune=False):
         '''
         Write a Database object to the API backend.
+
+        Each NetBox object gets the ID of its input object in the custom
+        field ID_FIELD (created if it is missing, see
+        custom_fields_ensure), and an existing object is found by it
+        first. NetBox objects with an input ID that is no longer in the
+        database are logged; with prune, they are deleted.
 
         Objects NetBox rejects (HTTP 400, e.g. invalid data) are logged
         and skipped, and the rest are still written; then
@@ -400,9 +477,21 @@ class NetBox(BaseBackend):
         stop the write.
         '''
 
-        # pylint: disable=unused-variable
+        # pylint: disable=unused-variable,too-many-locals
 
         self.rejected = 0
+
+        self.custom_fields_ensure()
+
+        # The input IDs of the objects of each type, to tell which NetBox
+        # objects are no longer in the input.
+        self.input_ids = {
+            "vrfs": {obj.id_get() for obj in database.vrfs.values()},
+            "vlan-groups": {obj.id_get() for obj in database.vlan_groups.values()},
+            "vlans": {obj.id_get() for obj in database.vlans.values()},
+            "prefixes": {obj.id_get() for obj in database.prefixes.values()},
+            "ip-addresses": {obj.id_get() for obj in database.ip_addresses.values()},
+        }
 
         if database.vlan_groups:
             vlan_groups_old = database.vlan_groups
@@ -451,8 +540,141 @@ class NetBox(BaseBackend):
             ip_addresses_new = {}
             ip_addresses_old_to_new = {}
 
+        prune_failed = self.stale_objects_handle(prune)
+
         if self.rejected:
             raise WriteIncompleteError(self.rejected)
+        if prune_failed:
+            raise PruneIncompleteError(prune_failed)
+
+
+    def custom_fields_ensure(self):
+        '''
+        Check that NetBox has the custom fields ipam-migrator needs
+        (CUSTOM_FIELDS), for the object types it writes. Create missing
+        ones, and add missing object types to existing ones. Raises
+        CustomFieldError if that needs permissions the API token doesn't
+        have, or a custom field has the wrong type.
+        '''
+
+        try:
+            existing = {cf["name"]: cf for cf in self.api_read("extras", "custom-fields")}
+        except APIGetError as err:
+            if err.api_code != 403:
+                raise
+            raise CustomFieldError(self.custom_fields_help(
+                "unable to read NetBox's custom fields ({})".format(err),
+            )) from err
+
+        for name, spec in CUSTOM_FIELDS.items():
+            custom_field = existing.get(name)
+            try:
+                if custom_field is None:
+                    self.api_post("extras", "custom-fields", data=dict(spec, name=name))
+                    self.logger.info("Created NetBox custom field '{}'.".format(name))
+                    continue
+
+                cf_type = custom_field["type"]
+                cf_type = cf_type.get("value") if isinstance(cf_type, dict) else cf_type
+                if cf_type != spec["type"]:
+                    raise CustomFieldError(
+                        "NetBox custom field '{}' has type '{}', but ipam-migrator needs "
+                        "type '{}': rename or delete it".format(name, cf_type, spec["type"]),
+                    )
+
+                missing = [object_type for object_type in spec["object_types"]
+                           if object_type not in custom_field["object_types"]]
+                if missing:
+                    self.api_write(
+                        "PATCH", "extras", "custom-fields", custom_field["id"],
+                        data={"object_types": custom_field["object_types"] + missing},
+                    )
+                    self.logger.info("Added {} to NetBox custom field '{}'.".format(
+                        ", ".join(missing), name,
+                    ))
+            except APIWriteError as err:
+                if err.api_code not in (400, 403):
+                    raise
+                raise CustomFieldError(self.custom_fields_help(
+                    "unable to create or change NetBox custom field '{}' ({})".format(name, err),
+                )) from err
+
+
+    @staticmethod
+    def custom_fields_help(problem):
+        '''
+        An error message for custom fields that can't be set up.
+        '''
+
+        fields = "; ".join(
+            "{} ({}, for {})".format(name, spec["type"], ", ".join(spec["object_types"]))
+            for name, spec in CUSTOM_FIELDS.items()
+        )
+        return "{}: ipam-migrator needs the NetBox custom fields {}. Let the API token's " \
+            "user view, add and change custom fields, or have a NetBox administrator create " \
+            "them (see \"NetBox Configuration\" in the README)".format(problem, fields)
+
+
+    def stale_objects(self, kind):
+        '''
+        The NetBox objects of the given kind (API endpoint, e.g.
+        "prefixes") with an input ID that is no longer in the input.
+        '''
+
+        objs = self.api_search("ipam", kind, **{"cf_{}__empty".format(ID_FIELD): "false"})
+        return [obj for obj in objs
+                if (obj.get("custom_fields") or {}).get(ID_FIELD) is not None
+                and obj["custom_fields"][ID_FIELD] not in self.input_ids[kind]]
+
+
+    @staticmethod
+    def netbox_obj_text(kind, obj):
+        '''
+        A description of a NetBox object (as NetBox returns it), for
+        messages.
+        '''
+
+        display = obj.get("display") or obj.get("prefix") or obj.get("address") or \
+            obj.get("name") or obj.get("rd")
+        return "NetBox {} '{}' (NetBox ID {}, input ID {})".format(
+            OBJECT_TYPE_NAMES[kind], display, obj["id"],
+            (obj.get("custom_fields") or {}).get(ID_FIELD),
+        )
+
+
+    def stale_objects_handle(self, prune):
+        '''
+        Log the NetBox objects that are no longer in the input, or with
+        prune, delete them. Returns how many couldn't be deleted.
+        '''
+
+        stale = 0
+        deleted = 0
+        failed = 0
+
+        for kind in PRUNE_ORDER:
+            for obj in self.stale_objects(kind):
+                stale += 1
+                text = self.netbox_obj_text(kind, obj)
+                if not prune:
+                    self.logger.warning("{} is no longer in the input".format(text))
+                    continue
+                try:
+                    self.api_delete("ipam", kind, obj["id"])
+                    self.logger.info("deleted {}, which is no longer in the input".format(text))
+                    deleted += 1
+                except APIWriteError as err:
+                    self.logger.error("unable to delete {}: {}".format(text, err.api_message))
+                    failed += 1
+
+        if stale and not prune:
+            self.logger.warning(
+                "{} NetBox object(s) are no longer in the input, see the warnings above: "
+                "--prune deletes them".format(stale),
+            )
+        elif deleted:
+            self.logger.info("Deleted {} NetBox object(s) no longer in the input.".format(deleted))
+        return failed
 
 
     def obj_write_or_reject(self, obj, *args):
@@ -464,7 +686,7 @@ class NetBox(BaseBackend):
         '''
 
         try:
-            return self.obj_write(*args)
+            return self.obj_write(obj, *args)
         except APIWriteError as err:
             if err.api_code != 400:
                 raise
@@ -473,21 +695,27 @@ class NetBox(BaseBackend):
             return (None, False)
 
 
-    # pylint: disable=too-many-arguments
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
     def obj_write(self,
+                  input_obj,
                   obj_type,
                   obj_search_params,
                   obj_data,
                   obj_get_func,
                   obj_match_func):
         '''
-        Write an Object to the API backend.
+        Write an input Object to the API backend.
 
-        obj_search_params narrows the search for an equivalent object
-        that already exists on NetBox, and obj_match_func(obj) decides
-        whether a returned object is equivalent. Both have to take
-        every field that makes an object unique into account (e.g. the
-        VRF of a prefix), or distinct objects will overwrite each other.
+        The NetBox object written from the input object before is the
+        one with its input ID in the ID_FIELD custom field. If there is
+        none (e.g. it was written by an earlier version, or added in
+        NetBox), an equivalent object is searched for:
+        obj_search_params narrows the search, and obj_match_func(obj)
+        decides whether a returned object is equivalent. Both have to
+        take every field that makes an object unique into account (e.g.
+        the VRF of a prefix), or distinct objects will overwrite each
+        other. An equivalent object that belongs to another input object
+        that is still in the input isn't used.
 
         An existing object that already has obj_data isn't written
         again: NetBox runs event rules (e.g. webhooks) on every save,
@@ -497,27 +725,12 @@ class NetBox(BaseBackend):
         existing object was left as it was.
         '''
 
+        input_id = input_obj.id_get()
         obj_data = self.data_normalise(obj_data)
+        obj_data["custom_fields"] = dict(obj_data.get("custom_fields") or {},
+                                         **{ID_FIELD: input_id})
 
-        # Check if an equivalent object already exists on NetBox.
-        # If there is one, we will overwrite its data and reuse its ID
-        # with a PUT request, otherwise upload a new object using a POST request.
-        current_objs = self.api_search("ipam", obj_type, **obj_search_params)
-        self.logger.debug("search for '{}' returned: '{}'".format(obj_search_params, current_objs))
-
-        matching_objs = [obj for obj in current_objs if obj_match_func(obj)]
-
-        if len(matching_objs) > 1:
-            self.logger.warning(
-                "found {} existing {} matching {}, updating the first one (ID {})".format(
-                    len(matching_objs),
-                    obj_type,
-                    obj_search_params,
-                    matching_objs[0]["id"],
-                ),
-            )
-
-        current_obj = matching_objs[0] if matching_objs else None
+        current_obj = self.obj_find(obj_type, input_id, obj_search_params, obj_match_func)
 
         if current_obj and self.obj_unchanged(current_obj, obj_data):
             new_obj = obj_get_func(current_obj)
@@ -539,6 +752,51 @@ class NetBox(BaseBackend):
             self.logger.debug("wrote {}".format(new_obj))
 
         return (new_obj, True)
+
+
+    def obj_find(self, obj_type, input_id, obj_search_params, obj_match_func):
+        '''
+        The existing NetBox object to write an input object to (see
+        obj_write), or None to add a new one.
+        '''
+
+        by_id = self.api_search("ipam", obj_type, **{"cf_{}".format(ID_FIELD): input_id})
+        if by_id:
+            if len(by_id) > 1:
+                self.logger.warning(
+                    "found {} existing {} with input ID {}, updating the first one "
+                    "(ID {})".format(len(by_id), obj_type, input_id, by_id[0]["id"]),
+                )
+            return by_id[0]
+
+        # Check if an equivalent object already exists on NetBox.
+        current_objs = self.api_search("ipam", obj_type, **obj_search_params)
+        self.logger.debug("search for '{}' returned: '{}'".format(obj_search_params, current_objs))
+
+        matching_objs = []
+        for obj in current_objs:
+            if not obj_match_func(obj):
+                continue
+            other_id = (obj.get("custom_fields") or {}).get(ID_FIELD)
+            if other_id is not None and other_id in self.input_ids.get(obj_type, ()):
+                # It belongs to another input object, which will update it.
+                self.logger.debug("not using {}: it belongs to input ID {}".format(
+                    obj["id"], other_id,
+                ))
+                continue
+            matching_objs.append(obj)
+
+        if len(matching_objs) > 1:
+            self.logger.warning(
+                "found {} existing {} matching {}, updating the first one (ID {})".format(
+                    len(matching_objs),
+                    obj_type,
+                    obj_search_params,
+                    matching_objs[0]["id"],
+                ),
+            )
+
+        return matching_objs[0] if matching_objs else None
 
 
     @staticmethod

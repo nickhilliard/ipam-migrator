@@ -359,6 +359,10 @@ class FakePhpIPAM:
 
 
 NETBOX_KINDS = ("vrfs", "vlan-groups", "vlans", "prefixes", "ip-addresses")
+NETBOX_OBJECT_TYPES = {
+    "vrfs": "ipam.vrf", "vlan-groups": "ipam.vlangroup", "vlans": "ipam.vlan",
+    "prefixes": "ipam.prefix", "ip-addresses": "ipam.ipaddress",
+}
 # NetBox's DNSValidator (netbox/ipam/validators.py).
 NETBOX_DNS_NAME_RE = re.compile(r"^([0-9A-Za-z_-]+|\*)(\.[0-9A-Za-z_-]+)*\.?$")
 NETBOX_PAGE_SIZE = 50
@@ -373,12 +377,27 @@ class FakeNetBox:
 
     Objects are stored as NetBox returns them: related objects (vrf,
     vlan, group) nested as {"id": ...}, choices (status) as
-    {"value": ..., "label": ...}, IP addresses with a mask. List
-    endpoints are paginated like NetBox (limit/offset, default 50).
+    {"value": ..., "label": ...}, IP addresses with a mask, and every
+    custom field for the object type in custom_fields (None if unset;
+    writes merge custom_fields). List endpoints are paginated like
+    NetBox (limit/offset, default 50), and filter on custom fields with
+    cf_<name> and cf_<name>__empty; unknown filters are ignored, as
+    NetBox does.
+
+    Custom fields are at extras/custom-fields. cf_permissions has the
+    actions on them the token is allowed; delete_allowed whether it may
+    delete objects, and protected the (kind, id) of objects NetBox won't
+    delete, as other objects depend on them.
     '''
 
     def __init__(self):
         self.objects = {kind: {} for kind in NETBOX_KINDS}
+        self.custom_fields = {}
+        self.cf_permissions = {"view", "add", "change"}
+        self.delete_allowed = True
+        self.protected = set()
+        # Kinds whose writes fail with a server error (HTTP 500).
+        self.broken = set()
         self.next_id = 1
         # Tests can make NetBox reject objects: rejections[kind] is a
         # function of the written data, returning NetBox's error (a dict
@@ -415,15 +434,22 @@ class FakeNetBox:
 
         if not self._authorised(kwargs):
             return FakeResponse(403, {"detail": "Invalid token"})
+        if parts[:2] == ["extras", "custom-fields"]:
+            return self._custom_fields(method, parts, kwargs, urllib.parse.parse_qs(url.query))
         if len(parts) < 2 or parts[0] != "ipam" or parts[1] not in self.objects:
             return FakeResponse(404, {"detail": "Not found."})
 
         kind = parts[1]
         obj_id = int(parts[2]) if len(parts) > 2 else None
 
+        if method == "DELETE" and obj_id is not None:
+            return self._delete(kind, obj_id)
+
         if method == "GET" and obj_id is None:
             return self._list(kind, path, urllib.parse.parse_qs(url.query))
         if method in ("POST", "PUT"):
+            if kind in self.broken:
+                return FakeResponse(500, {"detail": "Server Error"})
             data = json.loads(kwargs["data"])
             errors = self._validate(kind, data)
             if errors:
@@ -444,6 +470,89 @@ class FakeNetBox:
         if auth is None:
             return False
         return auth(_Req()).headers.get("Authorization") == "Token {}".format(NETBOX_TOKEN)
+
+    def _custom_fields(self, method, parts, kwargs, query):
+        '''
+        The extras/custom-fields endpoint.
+        '''
+
+        forbidden = FakeResponse(403, {"detail": "You do not have permission to perform this "
+                                                 "action."})
+        if method == "GET":
+            if "view" not in self.cf_permissions:
+                return forbidden
+            names = query.get("name")
+            return FakeResponse(200, {
+                "count": len(self.custom_fields), "next": None, "previous": None,
+                "results": [cf for cf in self.custom_fields.values()
+                            if not names or cf["name"] in names],
+            })
+        data = json.loads(kwargs["data"])
+        if method == "POST":
+            if "add" not in self.cf_permissions:
+                return forbidden
+            if data["name"] in self.custom_fields:
+                return FakeResponse(400, {"name": ["custom field with this name already "
+                                                   "exists."]})
+            return FakeResponse(201, self.add_custom_field(**data))
+        if method == "PATCH" and len(parts) > 2:
+            if "change" not in self.cf_permissions:
+                return forbidden
+            for custom_field in self.custom_fields.values():
+                if custom_field["id"] == int(parts[2]):
+                    custom_field.update(data)
+                    self._custom_field_defaults()
+                    return FakeResponse(200, custom_field)
+            return FakeResponse(404, {"detail": "Not found."})
+        return FakeResponse(405, {"detail": "Method \"{}\" not allowed.".format(method)})
+
+    def add_custom_field(self, name, type="integer", object_types=None, **fields):
+        '''
+        Add a custom field, as NetBox returns it.
+        '''
+
+        # pylint: disable=redefined-builtin
+        custom_field = dict(fields, id=self.next_id, name=name,
+                            type={"value": type, "label": type.title()},
+                            object_types=list(object_types or NETBOX_OBJECT_TYPES.values()))
+        self.next_id += 1
+        self.custom_fields[name] = custom_field
+        self._custom_field_defaults()
+        return custom_field
+
+    def _custom_field_defaults(self):
+        '''
+        Give every object every custom field for its type (None if unset).
+        '''
+
+        for kind, objs in self.objects.items():
+            for obj in objs.values():
+                for name in self._kind_custom_fields(kind):
+                    obj["custom_fields"].setdefault(name, None)
+
+    def _kind_custom_fields(self, kind):
+        return [name for name, cf in self.custom_fields.items()
+                if NETBOX_OBJECT_TYPES[kind] in cf["object_types"]]
+
+    def _delete(self, kind, obj_id):
+        if not self.delete_allowed:
+            return FakeResponse(403, {"detail": "You do not have permission to perform this "
+                                                "action."})
+        if obj_id not in self.objects[kind]:
+            return FakeResponse(404, {"detail": "Not found."})
+        if (kind, obj_id) in self.protected:
+            return FakeResponse(409, {"detail": "Unable to delete object. 1 dependent objects "
+                                                "were found: 10.0.0.0/24"})
+        del self.objects[kind][obj_id]
+        return FakeResponse(204)
+
+    def by_input_id(self, kind, input_id):
+        '''
+        The objects of the given kind with the given phpipam_id.
+        '''
+
+        return [obj for obj in self.objects[kind].values()
+                if obj["custom_fields"].get("phpipam_id") == input_id]
 
     def seed(self, kind, **fields):
         '''
@@ -478,6 +587,9 @@ class FakeNetBox:
             obj = dict(self.objects[kind][obj_id])
 
         for key, value in data.items():
+            if key == "custom_fields":
+                # NetBox merges the custom fields written with the others.
+                value = dict(obj.get("custom_fields") or {}, **(value or {}))
             # NetBox's API strips whitespace from both ends of text, and
             # NetBox lowercases DNS names when it saves an IP address.
             if isinstance(value, str):
@@ -494,6 +606,9 @@ class FakeNetBox:
             addr = ipaddress.ip_address(obj["address"])
             obj["address"] = "{}/{}".format(addr, addr.max_prefixlen)
 
+        for name in self._kind_custom_fields(kind):
+            obj["custom_fields"].setdefault(name, None)
+
         self.objects[kind][obj_id] = obj
         return obj
 
@@ -503,6 +618,14 @@ class FakeNetBox:
 
     def _matches(self, kind, obj, key, value):
         # pylint: disable=too-many-return-statements
+        if key.startswith("cf_"):
+            name, _, lookup = key[3:].partition("__")
+            if name not in self._kind_custom_fields(kind):
+                return True  # NetBox ignores unknown filters
+            current = obj["custom_fields"].get(name)
+            if lookup == "empty":
+                return (current is None) == (value.lower() == "true")
+            return current is not None and str(current) == value
         if key.endswith("_id"):
             want = None if value == "null" else int(value)
             return self._related_id(obj, key[:-3]) == want
@@ -610,6 +733,8 @@ def fake_netbox(http):
     '''
 
     server = FakeNetBox()
+    # NetBox set up for ipam-migrator: tests of setting it up remove it.
+    server.add_custom_field("phpipam_id", "integer", label="phpIPAM ID", filter_logic="exact")
     http.add_server(NETBOX_ENDPOINT, server)
     return server
 

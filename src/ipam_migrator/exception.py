@@ -154,6 +154,30 @@ class WriteIncompleteError(IpamMigratorError):
         )
 
 
+class PruneIncompleteError(IpamMigratorError):
+    '''
+    Exception for objects --prune couldn't delete.
+    '''
+
+    def __init__(self, failed):
+        '''
+        PruneIncompleteError initialisation method.
+        '''
+
+        self.failed = failed
+        super().__init__(
+            "{} object(s) no longer in the input couldn't be deleted, see the errors "
+            "above".format(failed),
+        )
+
+
+class CustomFieldError(IpamMigratorError):
+    '''
+    Exception for a custom field ipam-migrator needs that is missing, or
+    doesn't fit, and can't be fixed with the API token's permissions.
+    '''
+
+
 class UnsupportedVersionError(IpamMigratorError):
     '''
     Exception for a version of an API backend that isn't supported.

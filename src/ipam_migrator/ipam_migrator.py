@@ -185,7 +185,7 @@ def main(argv=None):
             # Connect to the output API endpoint, and write the input database to it.
             output_backend = backend_create(logger, endpoints["output"])
             backends.append(output_backend)
-            output_backend.database_write(input_database)
+            output_backend.database_write(input_database, prune=args.prune)
 
     except (IpamMigratorError, requests.exceptions.RequestException) as exc:
         # Expected errors (from an API, or connecting to it): the message
@@ -287,6 +287,13 @@ def argparser_create():
         "--dry-run",
         action="store_true",
         help="read and log the input database, and don't write anything",
+    )
+
+    argparser.add_argument(
+        "--prune",
+        action="store_true",
+        help="delete output objects that an earlier migration wrote, and that are no "
+             "longer in the input",
     )
 
     argparser.add_argument(
