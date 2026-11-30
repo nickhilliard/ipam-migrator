@@ -33,6 +33,7 @@ from ipam_migrator.db.database import Database
 from ipam_migrator.db.ip_address import IPAddress
 from ipam_migrator.db.prefix import Prefix
 from ipam_migrator.db.vlan import VLAN
+from ipam_migrator.db.vlan_group import VLANGroup
 from ipam_migrator.db.vrf import VRF
 
 
@@ -315,6 +316,35 @@ def test_vrf_rd_conflict():
 
     assert database.conflicts() == [
         "VRF RD 65000:1: 2 input VRFs: ID 1 'red' (Customer A); ID 2 'blue'",
+    ]
+
+
+def test_vlan_conflict():
+    '''
+    phpIPAM can have the same VID twice in an L2 domain ("VLAN duplicate"
+    setting, or the API), NetBox matches VLANs on VID and group.
+    '''
+
+    database = Database(
+        "input",
+        vlan_groups={2: VLANGroup(2, "Site B")},
+        vlans={
+            1: VLAN(1, 100, name="servers"),
+            2: VLAN(2, 100, name="old servers", description="unused"),
+            3: VLAN(3, 100, name="servers", group_id=2),
+            4: VLAN(4, 100, name="more servers", group_id=2),
+            5: VLAN(5, 101, name="servers", group_id=2),
+            6: VLAN(6, 200, group_id=7),
+            7: VLAN(7, 200, group_id=7),
+        },
+    )
+
+    assert database.conflicts() == [
+        "VLAN 100 in no VLAN group (the default L2 domain): 2 input VLANs: "
+        "ID 1 'servers'; ID 2 'old servers' (unused)",
+        "VLAN 100 in VLAN group 'Site B' (ID 2): 2 input VLANs: "
+        "ID 3 'servers'; ID 4 'more servers'",
+        "VLAN 200 in VLAN group ID 7: 2 input VLANs: ID 6; ID 7",
     ]
 
 

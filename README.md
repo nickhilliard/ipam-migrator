@@ -301,14 +301,19 @@ of them.
 
 Similarly, phpIPAM allows more than one VRF with the same route
 distinguisher, but in NetBox a VRF's RD is unique, so these VRFs (and
-their prefixes and addresses) would be merged into one NetBox VRF.
+their prefixes and addresses) would be merged into one NetBox VRF. And
+phpIPAM can have more than one VLAN with the same number in the same L2
+domain (with "VLAN duplicate" enabled in its settings, or added through
+its API), which would be merged into one NetBox VLAN (L2 domains become
+NetBox VLAN groups).
 
 So before writing anything, ipam-migrator checks the input for VRFs with
-the same RD, prefixes with the same prefix in the same VRF, and IP
-addresses with the same address in the same VRF. If it finds any, it logs
-each one as an error, with the phpIPAM IDs of the VRFs, subnets or
-addresses involved (and their names, sections or subnets, and
-descriptions), writes nothing, and exits with status 1. `--dry-run` does the same check, so run it first to get the
+the same RD, VLANs with the same number in the same L2 domain, prefixes
+with the same prefix in the same VRF, and IP addresses with the same
+address in the same VRF. If it finds any, it logs each one as an error,
+with the phpIPAM IDs of the VRFs, VLANs, subnets or addresses involved
+(and their names, sections or subnets, and descriptions), writes nothing,
+and exits with status 1. `--dry-run` does the same check, so run it first to get the
 list:
 
     ... [ERROR] would be merged: prefix 10.0.0.0/24 in the global table: 2 input prefixes: ID 10 (section 1) 'Customer A LAN'; ID 20 (section 2) 'Customer B LAN'
@@ -325,9 +330,12 @@ Fix these in phpIPAM, so that phpIPAM stays the source of truth:
 3. For VRFs with the same RD, correct the RD of the wrong ones, or, if
    they really are the same VRF, move the subnets of all but one of them
    into that one, and delete the others.
-4. For the same address in more than one subnet in the same VRF (e.g. in
+4. For VLANs with the same number in the same L2 domain, delete the
+   duplicates, or move them to another L2 domain (create one for each
+   separate layer 2 network that reuses VLAN numbers, e.g. each site).
+5. For the same address in more than one subnet in the same VRF (e.g. in
    a subnet and a subnet nested in it), remove the duplicate address.
-5. Run ipam-migrator with `--dry-run` again, until it finds nothing to
+6. Run ipam-migrator with `--dry-run` again, until it finds nothing to
    merge.
 
 ### Upgrading from the ENDPOINT,TYPE,AUTH-METHOD,... arguments

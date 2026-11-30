@@ -60,7 +60,8 @@ class Database(object):
     def conflicts(self):
         '''
         Find objects that would be merged into one in the output: two or
-        more VRFs with the same route distinguisher, prefixes with the
+        more VRFs with the same route distinguisher, VLANs with the same
+        VID in the same VLAN group (or both in none), prefixes with the
         same prefix in the same VRF, or IP addresses with the same
         address (whatever their prefix length) in the same VRF. A VRF ID
         of None or 0 is the global table.
@@ -69,10 +70,16 @@ class Database(object):
         would be merged, naming them.
         '''
 
+        # pylint: disable=too-many-locals,too-many-branches
+
         vrfs = {}
         for vrf in self.vrfs.values():
             if vrf.rd is not None:
                 vrfs.setdefault(vrf.rd, []).append(vrf)
+
+        vlans = {}
+        for vlan in self.vlans.values():
+            vlans.setdefault((vlan.vid, vlan.group_id), []).append(vlan)
 
         prefixes = {}
         for prefix in self.prefixes.values():
@@ -90,7 +97,14 @@ class Database(object):
             if len(objs) > 1:
                 messages.append("VRF RD {}: {} input VRFs: {}".format(
                     rd, len(objs),
-                    "; ".join(self.vrf_object_text(obj) for obj in objs),
+                    "; ".join(self.named_object_text(obj) for obj in objs),
+                ))
+
+        for (vid, group_id), objs in vlans.items():
+            if len(objs) > 1:
+                messages.append("VLAN {} in {}: {} input VLANs: {}".format(
+                    vid, self.vlan_group_text(group_id), len(objs),
+                    "; ".join(self.named_object_text(obj) for obj in objs),
                 ))
 
         for (network, vrf_id), objs in prefixes.items():
@@ -124,18 +138,31 @@ class Database(object):
         return "{} (RD {})".format(text, vrf.rd) if vrf.rd else text
 
 
-    @staticmethod
-    def vrf_object_text(vrf):
+    def vlan_group_text(self, group_id):
         '''
-        A description of an input VRF, for messages: its ID, name and
-        description.
+        A description of the VLAN group with the given ID, for messages.
         '''
 
-        text = "ID {}".format(vrf.id_get())
-        if vrf.name:
-            text += " '{}'".format(vrf.name)
-        if vrf.description:
-            text += " ({})".format(vrf.description)
+        if group_id is None:
+            return "no VLAN group (the default L2 domain)"
+        group = self.vlan_groups.get(group_id)
+        if group is None or not group.name:
+            return "VLAN group ID {}".format(group_id)
+        return "VLAN group '{}' (ID {})".format(group.name, group_id)
+
+
+    @staticmethod
+    def named_object_text(obj):
+        '''
+        A description of an input object with a name (a VRF or VLAN),
+        for messages: its ID, name and description.
+        '''
+
+        text = "ID {}".format(obj.id_get())
+        if obj.name:
+            text += " '{}'".format(obj.name)
+        if obj.description:
+            text += " ({})".format(obj.description)
         return text
 
 

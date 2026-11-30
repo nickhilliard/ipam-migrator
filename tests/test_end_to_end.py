@@ -341,6 +341,32 @@ def test_vrfs_with_the_same_rd_are_not_merged(monkeypatch, endpoint_args, fake_p
     assert not [call for call in http.calls if call[1].startswith("https://netbox.test/")]
 
 
+def test_vlans_with_the_same_vid_are_not_merged(monkeypatch, endpoint_args, fake_phpipam,
+                                                 fake_netbox, http, caplog):
+    '''
+    Two phpIPAM VLANs with the same number in the same L2 domain.
+    '''
+
+    # pylint: disable=too-many-arguments,too-many-positional-arguments,unused-argument
+    fake_phpipam.add_l2domain(2, "Site B")
+    fake_phpipam.add_vlan(1, 100, name="servers", domain_id=2)
+    fake_phpipam.add_vlan(2, 100, name="old servers", domain_id=2)
+    fake_phpipam.add_vlan(3, 100, name="servers")
+    fake_phpipam.add_vrf(1, "65000:1")
+    fake_phpipam.add_section(1)
+    monkeypatch.setattr(sys, "argv", [
+        "ipam-migrator", *endpoint_args["input"], *endpoint_args["output"],
+    ])
+
+    assert ipam_migrator.main() == 1
+
+    errors = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+    assert errors[0] == "would be merged: VLAN 100 in VLAN group 'Site B' (ID 2): " \
+        "2 input VLANs: ID 1 'servers'; ID 2 'old servers'"
+    assert len(errors) == 2
+    assert not [call for call in http.calls if call[1].startswith("https://netbox.test/")]
+
+
 def test_overlapping_sections_in_vrfs(migrate, overlapping_sections, fake_netbox):
     '''
     The fix from the README: put one section's subnet in a VRF in phpIPAM.
