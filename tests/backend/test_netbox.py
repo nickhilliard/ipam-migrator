@@ -84,6 +84,29 @@ def test_sends_token_authorization_header(logger, http, method, token):
     assert kwargs["auth"](Request()).headers["Authorization"] == "Token {}".format(token)
 
 
+@pytest.mark.parametrize("token, header", [
+    ("nbt_abc123.s3cr3t", "Bearer nbt_abc123.s3cr3t"),
+    ("0123456789abcdef0123456789abcdef01234567", "Token 0123456789abcdef0123456789abcdef01234567"),
+])
+def test_netbox_token_versions(logger, http, token, header):
+    '''
+    NetBox v2 tokens (nbt_<key>.<token>) are sent as Bearer tokens, v1
+    tokens as Token tokens.
+    '''
+
+    backend = NetBox(logger, "output", "https://netbox.test/api", "token", [token], True)
+    http.respond_with(200, {"results": []})
+    http.respond_with(201, {"id": 1})
+
+    backend.api_read("ipam", "vlans")
+    backend.api_post("ipam", "vlans", data={})
+
+    class Request:  # pylint: disable=too-few-public-methods,missing-class-docstring
+        headers = {}
+    for _, _, kwargs in http.calls:
+        assert kwargs["auth"](Request()).headers["Authorization"] == header
+
+
 def test_unsupported_auth_method(logger):
     with pytest.raises(AuthMethodUnsupportedError, match="'key' or 'token'"):
         NetBox(logger, "output", "https://netbox.test/api", "login", ["u", "p"], True)

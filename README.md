@@ -127,6 +127,21 @@ version, so ipam-migrator checks that the API can list all VLANs and VRFs
 5. Ensure that http basic auth is disabled entirely for phpIPAM. If basic auth is configured in Apache, then ipam-migrator will not work.
 6. Create a new username for API which has read access to all objects
 
+NetBox Configuration
+--------------------
+
+Create an API token for ipam-migrator in NetBox (in the user menu, under
+API Tokens), for a user that can add and change IPAM objects (VRFs, VLAN
+groups, VLANs, prefixes and IP addresses), with "Write enabled" set.
+
+NetBox 4.5 and later create v2 tokens, which look like
+`nbt_<key>.<token>`: use the whole value, including `nbt_` and the key, as
+the output secret. ipam-migrator sends v2 tokens as `Bearer` tokens, and
+older (v1) tokens as `Token` tokens. NetBox deprecated v1 tokens in 4.5,
+and plans to remove them in NetBox 5.0, so create a v2 token if your
+NetBox supports them.
+
+
 Running
 -------
 
@@ -216,7 +231,7 @@ The endpoint options are:
   * `--output-type`: the output backend type, `netbox`
   * `--input-url` / `--output-url`: the API endpoint URL
   * `--input-user` / `--output-user`: the user name, for phpIPAM only
-  * `--input-secret` / `--output-secret`: the password (phpIPAM) or API token (NetBox)
+  * `--input-secret` / `--output-secret`: the password (phpIPAM) or API token (NetBox, see [NetBox Configuration](#netbox-configuration))
   * `--no-input-verify-tls` / `--no-output-verify-tls`: don't verify the endpoint's TLS certificate
   * `--input-ca-bundle` / `--output-ca-bundle`: verify the endpoint's TLS certificate with the CA certificates in this PEM file (or directory of hashed CA certificates), instead of the default CAs, e.g. for a server with a certificate from a private CA
   * `--input-cert` / `--output-cert`: present the TLS client certificate in this file to the endpoint, for servers that require one (mutual TLS). The file is PEM, and holds the certificate followed by its unencrypted private key, e.g. `cat client.crt client.key > client.pem`

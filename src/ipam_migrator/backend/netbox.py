@@ -57,8 +57,15 @@ DNS_NAME_MAX_LENGTH = 255
 
 class HTTPTokenAuth(requests.auth.AuthBase):
     '''
-    Attaches HTTP Token Authentication to the given Request object.
+    Attaches NetBox API token authentication to the given Request object.
+
+    NetBox (4.5 and later) has v1 and v2 API tokens. A v2 token is
+    "nbt_<key>.<token>", and is sent as "Bearer <token>"; a v1 token is
+    sent as "Token <token>".
     '''
+
+    # Prefix of NetBox v2 API tokens (TOKEN_PREFIX in netbox/users/constants.py).
+    V2_TOKEN_PREFIX = "nbt_"
 
 
     # pylint: disable=too-few-public-methods
@@ -93,7 +100,8 @@ class HTTPTokenAuth(requests.auth.AuthBase):
         HTTPTokenAuth calling method.
         '''
 
-        req.headers["Authorization"] = "Token {}".format(self.token)
+        keyword = "Bearer" if self.token.startswith(self.V2_TOKEN_PREFIX) else "Token"
+        req.headers["Authorization"] = "{} {}".format(keyword, self.token)
         return req
 
 
