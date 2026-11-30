@@ -338,8 +338,30 @@ def test_section_get():
     }
 
 
-@pytest.mark.xfail(reason="strictMode '0' is read as True (bool of a non-empty string)",
-                   strict=True)
+@pytest.mark.parametrize("value, strict_mode", [
+    ("0", False), ("1", True), ("true", True), ("False", False), (" 1 ", True),
+    (0, False), (1, True), (True, True), (False, False), (None, None),
+])
+def test_section_strict_mode_values(value, strict_mode):
+    section = PhpIPAM.section_get({
+        "id": "3", "name": "s", "description": None, "masterSection": "0",
+        "permissions": None, "strictMode": value, "subnetOrdering": None,
+        "order": None, "DNS": None,
+    })
+
+    assert section.strict_mode is strict_mode
+
+
+@pytest.mark.parametrize("value", ["", "2", "yes", "maybe"])
+def test_section_strict_mode_invalid(value):
+    with pytest.raises(ValueError, match="is not a phpIPAM boolean"):
+        PhpIPAM.section_get({
+            "id": "3", "name": "s", "description": None, "masterSection": "0",
+            "permissions": None, "strictMode": value, "subnetOrdering": None,
+            "order": None, "DNS": None,
+        })
+
+
 def test_section_get_strict_mode_off():
     section = PhpIPAM.section_get({
         "id": "3", "name": "s", "description": None, "masterSection": "0",

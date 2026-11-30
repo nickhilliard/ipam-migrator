@@ -41,6 +41,22 @@ from ipam_migrator.exception import APIReadError
 from ipam_migrator.exception import AuthMethodUnsupportedError
 
 
+def phpipam_bool(value):
+    '''
+    Convert a phpIPAM boolean to a bool. phpIPAM sends booleans as the
+    strings "0" and "1", and bool("0") would be True.
+    '''
+
+    if isinstance(value, (bool, int)):
+        return bool(value)
+    text = str(value).strip().lower()
+    if text in ("1", "true"):
+        return True
+    if text in ("0", "false"):
+        return False
+    raise ValueError("'{}' is not a phpIPAM boolean".format(value))
+
+
 class Section(Object):
     '''
     Section database object type. Only used internally in the PhpIPAM
@@ -65,7 +81,7 @@ class Section(Object):
 
         self.master_section = int(master_section) if master_section is not None else None
         self.permissions = str(permissions) if permissions is not None else None
-        self.strict_mode = bool(strict_mode) if strict_mode is not None else None
+        self.strict_mode = phpipam_bool(strict_mode) if strict_mode is not None else None
         self.subnet_ordering = str(subnet_ordering) if subnet_ordering is not None else None
         self.order = int(order) if order is not None else None
         self.dns = str(dns) if dns is not None else None
