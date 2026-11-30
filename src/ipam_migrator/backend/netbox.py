@@ -55,6 +55,13 @@ from ipam_migrator.exception import WriteIncompleteError
 DNS_NAME_RE = re.compile(r"^([0-9A-Za-z_-]+|\*)(\.[0-9A-Za-z_-]+)*\.?$")
 DNS_NAME_MAX_LENGTH = 255
 
+# Lengths of NetBox text fields that phpIPAM allows to be longer.
+DESCRIPTION_MAX_LENGTH = 200
+VLAN_NAME_MAX_LENGTH = 64
+
+# Added to text shortened to fit a NetBox field.
+SHORTENED_MARKER = "..."
+
 
 class HTTPTokenAuth(requests.auth.AuthBase):
     '''
@@ -605,6 +612,8 @@ class NetBox(BaseBackend):
         Write a dictionary of VRF objects to the API backend.
         '''
 
+        # pylint: disable=too-many-locals
+
         self.logger.info("Writing VRFs...")
 
         count = 0
@@ -639,6 +648,8 @@ class NetBox(BaseBackend):
                 search_params = {"name": name}
                 match_func = self.vrf_no_rd_matcher(name)
 
+            description, description_comment = self.description_fit(vrf)
+
             new_vrf, written = self.obj_write_or_reject(
                 vrf,
                 "vrfs",
@@ -646,8 +657,9 @@ class NetBox(BaseBackend):
                 {
                     "name": name,
                     # netbox will not accept a null description
-                    "description": vrf.description if vrf.description else '',
+                    "description": description,
                     "rd": vrf.rd,
+                    **self.comments_data(description_comment),
                 },
                 self.vrf_get,
                 match_func,
@@ -763,6 +775,73 @@ class NetBox(BaseBackend):
         return ('', "{}\n\n{}".format(comments, hostname_comment) if comments else hostname_comment)
 
 
+    def text_fit(self, obj, field, text, max_length, to_comments=True):
+        '''
+        Shorten text for a NetBox field that holds at most max_length
+        characters, ending it with SHORTENED_MARKER, and log a warning.
+
+        Returns (text, comment): the text to write to the field, and,
+        if it was shortened and to_comments is True, a comment with the
+        full text (e.g. "Description: ...") to add to the object's
+        comments, or None.
+        '''
+
+        if not text or len(text) <= max_length:
+            return (text, None)
+
+        short = text[:max_length - len(SHORTENED_MARKER)].rstrip() + SHORTENED_MARKER
+        if to_comments:
+            self.logger.warning(
+                "{} has a {} longer than NetBox allows ({} characters): writing it "
+                "shortened, and in full to the comments".format(obj, field, max_length),
+            )
+            return (short, "{}: {}".format(field.capitalize(), text))
+
+        self.logger.warning(
+            "{obj} has a {field} longer than NetBox allows ({max_length} characters): "
+            "writing it shortened, the full {field} is: {text}".format(
+                obj=obj, field=field, max_length=max_length, text=text,
+            ),
+        )
+        return (short, None)
+
+
+    def description_fit(self, obj, to_comments=True):
+        '''
+        The description to write to NetBox for an input object, and the
+        comment with its full text if it had to be shortened (see
+        text_fit).
+        '''
+
+        return self.text_fit(
+            obj, "description", obj.description if obj.description else '',
+            DESCRIPTION_MAX_LENGTH, to_comments,
+        )
+
+
+    @staticmethod
+    def comments_join(*comments):
+        '''
+        Join the given comments (leaving out empty ones) into one comments
+        field, separated by blank lines.
+        '''
+
+        return "\n\n".join(comment for comment in comments if comment)
+
+
+    @staticmethod
+    def comments_data(*comments):
+        '''
+        The comments for an object whose comments ipam-migrator doesn't
+        otherwise write: {"comments": ...} if there are any (e.g. the
+        full text of a shortened description), or nothing, so that
+        comments added in NetBox are kept.
+        '''
+
+        text = NetBox.comments_join(*comments)
+        return {"comments": text} if text else {}
+
+
     @staticmethod
     def vrf_rd_matcher(rd):
         '''
@@ -805,6 +884,9 @@ class NetBox(BaseBackend):
                 slug = "{}-{}".format(slug[:90], vlan_group.id_get())
             slugs.add(slug)
 
+            # Older NetBox versions have no comments for VLAN groups.
+            description, _ = self.description_fit(vlan_group, to_comments=False)
+
             new_vlan_group, written = self.obj_write_or_reject(
                 vlan_group,
                 "vlan-groups",
@@ -812,7 +894,7 @@ class NetBox(BaseBackend):
                 {
                     "name": vlan_group.name,
                     "slug": slug,
-                    "description": vlan_group.description if vlan_group.description else '',
+                    "description": description,
                 },
                 self.vlan_group_get,
                 lambda obj, slug=slug: obj["slug"] == slug,
@@ -841,6 +923,8 @@ class NetBox(BaseBackend):
         information.
         '''
 
+        # pylint: disable=too-many-locals
+
         self.logger.info("Writing VLANs...")
 
         vlan_groups_old_to_new = vlan_groups_old_to_new if vlan_groups_old_to_new else {}
@@ -866,16 +950,20 @@ class NetBox(BaseBackend):
                 skipped += 1
                 continue
 
+            name, name_comment = self.text_fit(vlan, "name", vlan.name, VLAN_NAME_MAX_LENGTH)
+            description, description_comment = self.description_fit(vlan)
+
             new_vlan, written = self.obj_write_or_reject(
                 vlan,
                 "vlans",
                 {"vid": vlan.vid, "group_id": self.search_id(group_id)},
                 {
-                    "name": vlan.name,
-                    "description": vlan.description if vlan.description else '',
+                    "name": name,
+                    "description": description,
                     "vid": vlan.vid,
                     "group": group_id,
                     "status": "active",
+                    **self.comments_data(name_comment, description_comment),
                 },
                 self.vlan_get,
                 lambda obj, vlan=vlan, group_id=group_id: (
@@ -941,17 +1029,20 @@ class NetBox(BaseBackend):
                     ),
                 )
 
+            description, description_comment = self.description_fit(prefix)
+
             new_prefix, written = self.obj_write_or_reject(
                 prefix,
                 "prefixes",
                 {"prefix": str(prefix.prefix), "vrf_id": self.search_id(vrf_id)},
                 {
-                    "description": prefix.description if prefix.description else '',
+                    "description": description,
                     "prefix": str(prefix.prefix),
                     "is_pool": prefix.is_pool,
                     "vlan": vlan_id,
                     "vrf": vrf_id,
                     "status": "active",
+                    **self.comments_data(description_comment),
                 },
                 self.prefix_get,
                 lambda obj, prefix=prefix, vrf_id=vrf_id: (
@@ -1009,13 +1100,15 @@ class NetBox(BaseBackend):
                 continue
 
             dns_name, comments = self.ip_address_dns_name_comments(ip_address)
+            description, description_comment = self.description_fit(ip_address)
+            comments = self.comments_join(comments, description_comment)
 
             new_ip_address, written = self.obj_write_or_reject(
                 ip_address,
                 "ip-addresses",
                 {"address": str(ip_address.address), "vrf_id": self.search_id(vrf_id)},
                 {
-                    "description": ip_address.description if ip_address.description else '',
+                    "description": description,
                     "address": self.ip_address_netbox_address(ip_address),
                     "custom_fields": ip_address.custom_fields,
                     "dns_name": dns_name,

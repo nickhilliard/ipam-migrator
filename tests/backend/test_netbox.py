@@ -848,6 +848,91 @@ def test_invalid_hostname_rerun(netbox, fake_netbox, http):
 
 
 #
+# Text longer than NetBox allows
+#
+
+
+LONG = "x" * 150 + " " + "y" * 99   # 250 characters
+SHORT = "x" * 150 + " " + "y" * 46 + "..."   # 200 characters
+
+
+def long_text_database():
+    return Database(
+        "input",
+        vrfs={1: VRF(1, "65000:1", name="red", description=LONG)},
+        vlan_groups={2: VLANGroup(2, "Site B", description=LONG)},
+        vlans={1: VLAN(1, 100, name="n" * 70, description=LONG, group_id=2)},
+        prefixes={1: Prefix(1, "10.0.0.0/24", description=LONG, vrf_id=1, vlan_id=1)},
+        ip_addresses={1: IPAddress(1, "10.0.0.5/24", description=LONG, note="rack 4",
+                                   vrf_id=1)},
+    )
+
+
+def test_long_text_is_shortened_into_comments(netbox, fake_netbox, caplog):
+    with caplog.at_level(logging.WARNING):
+        netbox.database_write(long_text_database())
+
+    assert len(SHORT) == 200
+    vrf, = fake_netbox.all("vrfs")
+    assert (vrf["description"], vrf["comments"]) == (SHORT, "Description: " + LONG)
+    prefix, = fake_netbox.all("prefixes")
+    assert (prefix["description"], prefix["comments"]) == (SHORT, "Description: " + LONG)
+    assert related_id(prefix, "vrf") == vrf["id"]
+    ip_address, = fake_netbox.all("ip-addresses")
+    assert (ip_address["description"], ip_address["comments"]) == \
+        (SHORT, "rack 4\n\nDescription: " + LONG)
+    vlan, = fake_netbox.all("vlans")
+    assert vlan["name"] == "n" * 61 + "..."
+    assert vlan["comments"] == "Name: {}\n\nDescription: {}".format("n" * 70, LONG)
+    assert related_id(prefix, "vlan") == vlan["id"]
+    group, = fake_netbox.all("vlan-groups")
+    assert group["description"] == SHORT and "comments" not in group
+    assert related_id(vlan, "group") == group["id"]
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 6
+    assert "has a name longer than NetBox allows (64 characters)" in warnings[1]
+    assert "the full description is: " + LONG in warnings[0]
+
+
+def test_long_text_rerun_writes_nothing(netbox, fake_netbox, http):
+    netbox.database_write(long_text_database())
+    writes = len(http.calls)
+
+    netbox.database_write(long_text_database())
+
+    assert not [call for call in http.calls[writes:] if call[0] in ("POST", "PUT")]
+
+
+def test_comments_are_kept_without_long_text(netbox, fake_netbox):
+    '''
+    Comments added in NetBox to a VRF, VLAN or prefix are kept, as
+    ipam-migrator doesn't write them unless it has to.
+    '''
+
+    database = Database("input", vrfs={1: VRF(1, "65000:1", name="red")},
+                        prefixes={1: Prefix(1, "10.0.0.0/24")})
+    netbox.database_write(database)
+    for kind in ("vrfs", "prefixes"):
+        fake_netbox.all(kind)[0]["comments"] = "added in NetBox"
+
+    netbox.database_write(database)
+
+    assert [fake_netbox.all(kind)[0]["comments"] for kind in ("vrfs", "prefixes")] == \
+        ["added in NetBox", "added in NetBox"]
+
+
+@pytest.mark.parametrize("text, max_length, fitted", [
+    ("", 10, ""),
+    ("1234567890", 10, "1234567890"),
+    ("12345678901", 10, "1234567..."),
+    ("123456 89012", 10, "123456..."),
+])
+def test_text_fit(netbox, text, max_length, fitted):
+    assert netbox.text_fit("object", "name", text, max_length)[0] == fitted
+
+
+#
 # Objects NetBox rejects
 #
 

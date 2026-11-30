@@ -370,6 +370,11 @@ class FakeNetBox:
         NetBox's validation of written data: a dict of errors, or None.
         '''
 
+        for field, max_length in (("description", 200), ("name", 64 if kind == "vlans" else 100)):
+            if len(data.get(field) or "") > max_length:
+                return {field: ["Ensure this field has no more than {} characters.".format(
+                    max_length,
+                )]}
         dns_name = data.get("dns_name") if kind == "ip-addresses" else None
         if dns_name and (len(dns_name) > 255 or not NETBOX_DNS_NAME_RE.match(dns_name)):
             return {"dns_name": ["Only alphanumeric characters, asterisks, hyphens, periods, "
@@ -435,11 +440,12 @@ class FakeNetBox:
             self.next_id += 1
             obj = {"id": obj_id, "description": "", "custom_fields": {}}
             obj.update({
-                "vrfs": {"name": "", "rd": None, "enforce_unique": True},
+                "vrfs": {"name": "", "rd": None, "enforce_unique": True, "comments": ""},
                 "vlan-groups": {"name": "", "slug": ""},
-                "vlans": {"name": "", "vid": None, "group": None, "status": ACTIVE},
+                "vlans": {"name": "", "vid": None, "group": None, "status": ACTIVE,
+                          "comments": ""},
                 "prefixes": {"prefix": None, "vrf": None, "vlan": None,
-                             "is_pool": False, "status": ACTIVE},
+                             "is_pool": False, "status": ACTIVE, "comments": ""},
                 "ip-addresses": {"address": None, "vrf": None, "dns_name": "",
                                  "comments": "", "status": ACTIVE},
             }[kind])
