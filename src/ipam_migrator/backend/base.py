@@ -23,7 +23,6 @@ Database backend base class.
 '''
 
 
-import abc
 import re
 
 import requests
@@ -34,7 +33,7 @@ import requests
 DEFAULT_TIMEOUT = 60
 
 
-class BaseBackend(abc.ABC):
+class BaseBackend:
     '''
     Database backend base class.
     '''
@@ -66,26 +65,30 @@ class BaseBackend(abc.ABC):
         self.session.close()
 
 
-    @abc.abstractmethod
     def database_read(self,
                       read_ip_addresses=True,
                       read_prefixes=True,
                       read_vlans=True,
                       read_vrfs=True):
         '''
-        Read a Database object from this backend.
+        Read a Database object from this backend. Backends that can be
+        used as input override this.
         '''
 
-        pass
+        raise NotImplementedError(
+            "reading from {} isn't supported".format(type(self).__name__),
+        )
 
 
-    @abc.abstractmethod
     def database_write(self, database):
         '''
-        Write a Database object to this backend.
+        Write a Database object to this backend. Backends that can be
+        used as output override this.
         '''
 
-        pass
+        raise NotImplementedError(
+            "writing to {} isn't supported".format(type(self).__name__),
+        )
 
 
 def response_json(response):

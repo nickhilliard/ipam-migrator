@@ -124,6 +124,8 @@ class PhpIPAM(BaseBackend):
 
 
     # pylint: disable=too-many-public-methods,too-many-instance-attributes
+    # input only, as writing to phpIPAM isn't implemented
+    # pylint: disable=abstract-method
 
 
     # ID of the phpIPAM default L2 domain, which always exists.
@@ -392,14 +394,6 @@ class PhpIPAM(BaseBackend):
         return command_methods
 
 
-    def api_write(self, *args, data=None):
-        '''
-        Write an object to the API backend.
-        '''
-
-        raise NotImplementedError()
-
-
     #
     ##
     #
@@ -613,62 +607,6 @@ class PhpIPAM(BaseBackend):
         self.logger.info("Found {} VRFS.".format(len(vrfs)))
 
         return vrfs
-
-
-#        raise NotImplementedError()
-
-
-    #
-    ##
-    #
-
-
-    def database_write(self, database):
-        '''
-        Write a Database object to the API backend.
-        '''
-
-        raise NotImplementedError()
-
-
-    def sections_write(self):
-        '''
-        Write a dictionary of Section objects to the API backend.
-        '''
-
-        raise NotImplementedError()
-
-
-    def ip_addresses_write(self):
-        '''
-        Write a dictionary of IPAddress objects to the API backend.
-        '''
-
-        raise NotImplementedError()
-
-
-    def prefixes_write(self):
-        '''
-        Write a dictionary of Prefix objects to the API backend.
-        '''
-
-        raise NotImplementedError()
-
-
-    def vlans_write(self):
-        '''
-        Write a dictionary of VLAN objects to the API backend.
-        '''
-
-        raise NotImplementedError()
-
-
-    def vrfs_write(self):
-        '''
-        Write a dictionary of VRF objects to the API backend.
-        '''
-
-        raise NotImplementedError()
 
 
     #

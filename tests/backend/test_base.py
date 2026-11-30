@@ -88,3 +88,14 @@ def test_response_error_text_is_shortened():
 
 def test_response_error_text_empty():
     assert response_error_text(Response("   ")) == "(empty response)"
+
+
+def test_unsupported_directions(netbox, phpipam):
+    '''
+    NetBox is only written to, and phpIPAM only read from.
+    '''
+
+    with pytest.raises(NotImplementedError, match="reading from NetBox isn't supported"):
+        netbox.database_read()
+    with pytest.raises(NotImplementedError, match="writing to PhpIPAM isn't supported"):
+        phpipam.database_write(None)

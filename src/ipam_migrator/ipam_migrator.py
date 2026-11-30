@@ -49,8 +49,7 @@ BACKENDS = {
 ENDPOINT_NAMES = ("input", "output")
 
 # Backend types that can be used for each endpoint: reading from NetBox
-# isn't supported (see NetBox.database_read), and writing to phpIPAM
-# isn't implemented.
+# and writing to phpIPAM aren't implemented.
 ENDPOINT_TYPES = {
     "input": ("phpipam",),
     "output": ("netbox",),

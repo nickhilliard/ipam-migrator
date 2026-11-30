@@ -37,7 +37,6 @@ from ipam_migrator.backend.base import BaseBackend
 from ipam_migrator.backend.base import response_error_text
 from ipam_migrator.backend.base import response_json
 
-from ipam_migrator.db.database import Database
 from ipam_migrator.db.ip_address import IPAddress
 from ipam_migrator.db.prefix import Prefix
 from ipam_migrator.db.vlan import VLAN
@@ -114,6 +113,8 @@ class NetBox(BaseBackend):
 
 
     # pylint: disable=too-many-public-methods,too-many-instance-attributes
+    # output only, as reading from NetBox isn't implemented
+    # pylint: disable=abstract-method
 
 
     # pylint: disable=too-many-arguments,too-many-positional-arguments
@@ -370,83 +371,6 @@ class NetBox(BaseBackend):
         '''
 
         return self.api_write("POST", *args, data=data)
-
-
-    #
-    ##
-    #
-
-
-    def database_read(self,
-                      read_ip_addresses=True,
-                      read_prefixes=True,
-                      read_vlans=True,
-                      read_vrfs=True):
-        '''
-        Read a Database object from the API backend.
-
-        Reading from NetBox isn't supported, and ipam-migrator rejects
-        --input-type netbox: this, and the *_read methods it uses, don't
-        work (they call .json() on the list api_read already returns).
-        Only writing to NetBox is used.
-        '''
-
-        vlans = self.vlans_read() if read_vlans else None
-        vrfs = self.vrfs_read() if read_vrfs else None
-        prefixes = self.prefixes_read() if read_prefixes else None
-        ip_addresses = self.ip_addresses_read() if read_ip_addresses else None
-
-        return Database(
-            self.name,
-            ip_addresses=ip_addresses,
-            prefixes=prefixes,
-            vlans=vlans,
-            vrfs=vrfs,
-        )
-
-
-    def vlans_read(self):
-        '''
-        Read a dictionary of VLAN objects from the API backend.
-        '''
-
-        req = self.api_read("ipam", "vlans")
-        res = req.json()
-
-        return {data["id"]:self.vlan_get(data) for data in res["results"]}
-
-
-    def vrfs_read(self):
-        '''
-        Read a dictionary of VRF objects from the API backend.
-        '''
-
-        req = self.api_read("ipam", "vrfs")
-        res = req.json()
-
-        return {data["id"]:self.vrf_get(data) for data in res["results"]}
-
-
-    def prefixes_read(self):
-        '''
-        Read a dictionary of Prefix objects from the API backend.
-        '''
-
-        req = self.api_read("ipam", "prefixes")
-        res = req.json()
-
-        return {data["id"]:self.prefix_get(data) for data in res["results"]}
-
-
-    def ip_addresses_read(self):
-        '''
-        Read a dictionary of IPAddress objects from the API backend.
-        '''
-
-        req = self.api_read("ipam", "ip-addresses")
-        res = req.json()
-
-        return {data["id"]:self.ip_address_get(data) for data in res["results"]}
 
 
     #
