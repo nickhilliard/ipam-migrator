@@ -578,13 +578,65 @@ def test_no_skipped_warning_when_nothing_is_skipped(netbox, fake_netbox, caplog)
 #
 
 
-@pytest.mark.xfail(reason="review #6: only the first page of search results is read",
-                   raises=AssertionError, strict=True)
-def test_search_reads_all_pages(netbox, fake_netbox):
+def test_search_reads_all_pages(netbox, fake_netbox, http):
     for i in range(120):
         fake_netbox.seed("vlans", vid=100, name="vlan100-{}".format(i))
+    fake_netbox.seed("vlans", vid=200, name="other")
 
-    assert len(netbox.api_search("ipam", "vlans", vid=100)) == 120
+    vlans = netbox.api_search("ipam", "vlans", vid=100)
+
+    assert sorted(v["name"] for v in vlans) == sorted("vlan100-{}".format(i) for i in range(120))
+    assert len(http.calls) == 3
+    assert all("vid=100" in url for _, url, _ in http.calls)
+
+
+def test_read_reads_all_pages(netbox, fake_netbox):
+    for i in range(51):
+        fake_netbox.seed("vrfs", name="vrf{}".format(i), rd="65000:{}".format(i))
+
+    assert len(netbox.api_read("ipam", "vrfs")) == 51
+
+
+def test_next_page_uses_configured_endpoint(netbox, http):
+    '''
+    Behind a proxy, NetBox may send next links with an internal host or
+    plain HTTP.
+    '''
+
+    http.respond_with(200, {"results": [{"id": 1}],
+                            "next": "http://netbox-internal:8000/api/ipam/vlans/"
+                                    "?vid=100&limit=1&offset=1"})
+    http.respond_with(200, {"results": [{"id": 2}], "next": None})
+
+    assert netbox.api_search("ipam", "vlans", vid=100) == [{"id": 1}, {"id": 2}]
+
+    assert http.calls[1][1] == "https://netbox.test/api/ipam/vlans/?vid=100&limit=1&offset=1"
+    assert http.calls[1][2]["verify"] is True
+
+
+def test_response_without_next(netbox, http):
+    http.respond_with(200, {"results": [{"id": 1}]})
+
+    assert netbox.api_read("ipam", "vlans") == [{"id": 1}]
+
+
+def test_repeated_next_page_is_an_error(netbox, http):
+    page = {"results": [{"id": 1}],
+            "next": "https://netbox.test/api/ipam/vlans/?limit=1&offset=1"}
+    http.respond_with(200, page)
+    http.respond_with(200, page)
+
+    with pytest.raises(APIGetError, match="already read"):
+        netbox.api_read("ipam", "vlans")
+
+
+def test_error_on_a_later_page(netbox, http):
+    http.respond_with(200, {"results": [{"id": 1}],
+                            "next": "https://netbox.test/api/ipam/vlans/?limit=1&offset=1"})
+    http.respond_with(500, {"detail": "Server Error"})
+
+    with pytest.raises(APIGetError, match="unhandled error code"):
+        netbox.api_read("ipam", "vlans")
 
 
 @pytest.mark.xfail(reason="review #7: reading from NetBox crashes", raises=AttributeError,

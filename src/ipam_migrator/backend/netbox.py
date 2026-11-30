@@ -170,7 +170,38 @@ class NetBox(BaseBackend):
 
     def api_get(self, uri):
         '''
-        Send a GET request to the API backend.
+        Send a GET request for a list of objects to the API backend,
+        and return the objects from all pages of the response.
+
+        NetBox paginates lists, and gives the URL of the next page in
+        "next". Only the query string of that URL is used, with the
+        configured endpoint, so that the next page is fetched from the
+        same host and scheme, even if NetBox (behind a proxy) sends
+        another one.
+        '''
+
+        base_uri = uri.split("?", 1)[0]
+        seen = {uri}
+        results = []
+
+        while True:
+            obj = self.api_get_page(uri)
+            results.extend(obj["results"])
+
+            next_uri = obj.get("next")
+            if not next_uri:
+                return results
+
+            uri = "{}?{}".format(base_uri, urllib.parse.urlsplit(next_uri).query)
+            if uri in seen:
+                raise APIGetError(200, "next page '{}' was already read".format(next_uri))
+            seen.add(uri)
+
+
+    def api_get_page(self, uri):
+        '''
+        Send a GET request to the API backend, and return the decoded
+        response.
         '''
 
         self.api_authenticate()
@@ -183,7 +214,7 @@ class NetBox(BaseBackend):
         obj = response.json()
 
         if response.status_code == 200: # OK
-            return obj["results"]
+            return obj
         elif response.status_code == 400: # Bad request
             raise APIGetError(
                 response.status_code,
